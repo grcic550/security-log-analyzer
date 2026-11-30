@@ -1,0 +1,2 @@
+Nov 14 10:16:00 server2 sshd-session[2001]: Failed password for root from 192.168.1.20 port 55001 ssh2
+Nov 14 10:16:10 server2 sshd-session[2002]: Failed password for admin from 192.168.1.20 port 55002 ssh2

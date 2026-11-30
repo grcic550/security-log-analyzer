@@ -12,13 +12,15 @@
 #include "cli_utils.h"
 #include "detector.h"
 #include "entries.h"
-#include "ip_table.h"
 #include "ip_heap.h"
+#include "ip_table.h"
+
+#define MAX_INPUT_FILES 64
 
 typedef struct {
     TimestampMode timezone_mode;
     double window_seconds;
-}BurstPrintContext;
+} BurstPrintContext;
 
 static const char *parse_issue_message(ParseIssue issue) {
 
@@ -103,9 +105,9 @@ static void print_account_targeting_alert(const AccountTargetingAlert *alert, vo
     printf("Window end: %-21s\n", end);
 }
 
-static void print_burst_alert(const BurstAlert *alert, void *context){
+static void print_burst_alert(const BurstAlert *alert, void *context) {
 
-    if (alert == NULL || context == NULL){
+    if (alert == NULL || context == NULL) {
         fprintf(stderr, "Error! Either alert or timezone mode is not good!\n");
         return;
     }
@@ -114,15 +116,13 @@ static void print_burst_alert(const BurstAlert *alert, void *context){
     char start[64];
     char end[64];
 
-    
-    if (!format_timestamp(
-        alert->window_start, ctx->timezone_mode, start, sizeof(start)
-    ) || !format_timestamp(alert->window_end, ctx->timezone_mode, end, sizeof(end))){
+    if (!format_timestamp(alert->window_start, ctx->timezone_mode, start, sizeof(start)) ||
+        !format_timestamp(alert->window_end, ctx->timezone_mode, end, sizeof(end))) {
 
         fprintf(stderr, "Failed to format alert timestamp!\n");
         return;
     }
-    
+
     printf("\n[BRUTE FORCE]\n");
     printf("IP Address: %-21s\n", alert->ip_address);
     printf("Failed attempts: %-21zu\n", alert->failed_attempts);
@@ -131,20 +131,119 @@ static void print_burst_alert(const BurstAlert *alert, void *context){
     printf("Window end: %-21s\n", end);
 }
 
-static void print_count_alert(const CountAlert *alert, void *context){
+static void print_count_alert(const CountAlert *alert, void *context) {
     (void)context;
 
-    if (alert == NULL){
+    if (alert == NULL) {
         return;
     }
 
     printf("[ALERT] %-20s %zu failed attempts\n", alert->ip_address, alert->failed_attempts);
 }
 
+static void print_cross_host_alert(const CrossHostAlert *alert, void *context) {
+    if (context == NULL) {
+        fprintf(stderr, "Missing timezone context!\n");
+        return;
+    }
+
+    const TimestampMode *mode = context;
+    char start[64];
+    char end[64];
+
+    if (!format_timestamp(alert->window_start, *mode, start, sizeof(start)) ||
+        !format_timestamp(alert->window_end, *mode, end, sizeof(end))) {
+
+        fprintf(stderr, "Failed to format alert timestamp!\n");
+        return;
+    }
+
+    printf("\n[CROSS-HOST ACTIVITY]\n");
+    printf("IP Address: %-21s\n", alert->ip_address);
+    printf("Failed attempts: %-21zu\n", alert->failed_attempts);
+    printf("Distinct hosts: %-21zu\n", alert->distinct_hosts);
+    printf("Window start: %-21s\n", start);
+    printf("Window end: %-21s\n", end);
+}
+
+static bool ingest_log_file(LogStore *store, const char *log_path, LogFormat format, int year,
+                            TimestampMode timezone_mode) {
+
+    char *line = NULL;
+
+    ParseIssue issue = PARSE_ISSUE_NONE;
+
+    size_t capacity = 0;
+    size_t line_number = 0;
+
+    FILE *file = fopen(log_path, "r");
+    if (file == NULL) {
+        fprintf(stderr, "Error while opening file '%s'!\n", log_path);
+        return false;
+    }
+
+    size_t source_id = 0;
+
+    if (!log_store_register_source(store, log_path, &source_id)) {
+        fclose(file);
+        return false;
+    }
+
+    while ((getline(&line, &capacity, file)) != -1) {
+        line_number++;
+
+        if (format == LOG_FORMAT_SIMPLE) {
+
+            if (!log_store_parse_simple_line(store, line, timezone_mode, source_id, line_number,
+                                             &issue)) {
+                if (issue == PARSE_ISSUE_STORAGE_FAILURE) {
+                    fprintf(stderr, "Fatal: Storage failure with file %s at line %zu\n", log_path,
+                            line_number);
+                    free(line);
+                    fclose(file);
+                    return false;
+                }
+                fprintf(stderr, "[%s] Warning: Line %zu: %s\n", log_path, line_number,
+                        parse_issue_message(issue));
+            }
+        } else {
+            ParseStatus status = log_store_parse_ssh_line(store, line, year, timezone_mode,
+                                                          source_id, line_number, &issue);
+
+            if (status == PARSE_ERROR) {
+
+                if (issue == PARSE_ISSUE_STORAGE_FAILURE) {
+                    fprintf(stderr, "Fatal: Storage failure with file %s at line %zu\n", log_path,
+                            line_number);
+                    free(line);
+                    fclose(file);
+                    return false;
+                }
+
+                fprintf(stderr, "[%s] Warning! Line %zu: %s\n", log_path, line_number,
+                        parse_issue_message(issue));
+            }
+        }
+    }
+
+    if (ferror(file)) {
+        fprintf(stderr, "Error while reading the file!\n");
+        free(line);
+        fclose(file);
+        return false;
+    }
+
+    free(line);
+    fclose(file);
+
+    return true;
+}
+
 int main(int argc, char *argv[]) {
 
-    const char *log_path = "examples/sample.log";
-    
+    const char *log_paths[MAX_INPUT_FILES];
+    size_t log_path_count = 0;
+
     DetectorConfig config = detector_config_default();
     size_t default_threshold = config.count_threshold;
     double default_window = config.burst_window_seconds;
@@ -173,7 +272,12 @@ int main(int argc, char *argv[]) {
                 fprintf(stderr, "'%s' without value!\n", argv[i]);
                 return EXIT_FAILURE;
             } else {
-                log_path = argv[++i];
+
+                if (log_path_count >= MAX_INPUT_FILES) {
+                    fprintf(stderr, "Error! Maximum number of files reached!\n");
+                    return EXIT_FAILURE;
+                }
+                log_paths[log_path_count++] = argv[++i];
                 file_provided = true;
             }
         } else if (strcmp(argv[i], "--threshold") == 0) {
@@ -196,70 +300,70 @@ int main(int argc, char *argv[]) {
                 fprintf(stderr, "Invalid window!\n");
                 return EXIT_FAILURE;
             }
-        }else if (strcmp(argv[i], "--count-threshold") == 0){
+        } else if (strcmp(argv[i], "--count-threshold") == 0) {
 
-            if (i + 1 >= argc){
+            if (i + 1 >= argc) {
                 fprintf(stderr, "Missing count-threshold value!!\n");
                 return EXIT_FAILURE;
             }
 
-            if (!parse_positive_size(argv[++i], &config.count_threshold)){
+            if (!parse_positive_size(argv[++i], &config.count_threshold)) {
                 fprintf(stderr, "Invalid count-threshold!!\n");
                 return EXIT_FAILURE;
             }
 
             count_threshold_set = true;
 
-        } else if (strcmp(argv[i], "--burst-threshold") == 0){
+        } else if (strcmp(argv[i], "--burst-threshold") == 0) {
 
-            if (i + 1 >= argc){
+            if (i + 1 >= argc) {
                 fprintf(stderr, "Missing burst-threshold value!!\n");
                 return EXIT_FAILURE;
             }
 
-            if (!parse_positive_size(argv[++i], &config.burst_threshold)){
+            if (!parse_positive_size(argv[++i], &config.burst_threshold)) {
                 fprintf(stderr, "Invalid burst-threshold value!\n");
                 return EXIT_FAILURE;
             }
 
             burst_threshold_set = true;
 
-        } else if (strcmp(argv[i], "--burst-window") == 0){
+        } else if (strcmp(argv[i], "--burst-window") == 0) {
 
-            if (i + 1 >= argc){
+            if (i + 1 >= argc) {
                 fprintf(stderr, "Missing value for burst-window!\n");
                 return EXIT_FAILURE;
             }
 
-            if (!parse_positive_double(argv[++i], &config.burst_window_seconds)){
+            if (!parse_positive_double(argv[++i], &config.burst_window_seconds)) {
                 fprintf(stderr, "Invalid burst-window value!\n");
                 return EXIT_FAILURE;
             }
 
             burst_window_set = true;
 
-        } else if (strcmp(argv[i], "--target-usernames") == 0){
+        } else if (strcmp(argv[i], "--target-usernames") == 0) {
 
-            if (i +1 >= argc){
+            if (i + 1 >= argc) {
                 fprintf(stderr, "Missing target-usernames value!!\n");
                 return EXIT_FAILURE;
             }
 
-            if (!parse_positive_size(argv[++i], &config.target_min_usernames)){
+            if (!parse_positive_size(argv[++i], &config.target_min_usernames)) {
                 fprintf(stderr, "Invalid target-usernames value!\n");
                 return EXIT_FAILURE;
             }
 
             target_usernames_set = true;
 
-        } else if (strcmp(argv[i], "--target-window") == 0){
+        } else if (strcmp(argv[i], "--target-window") == 0) {
 
-            if (i + 1 >= argc){
+            if (i + 1 >= argc) {
                 fprintf(stderr, "Missing target-window value!\n");
                 return EXIT_FAILURE;
             }
 
-            if (!parse_positive_double(argv[++i], &config.target_window_seconds)){
+            if (!parse_positive_double(argv[++i], &config.target_window_seconds)) {
                 fprintf(stderr, "Invalid target-window value!\n");
                 return EXIT_FAILURE;
             }
@@ -283,6 +387,8 @@ int main(int argc, char *argv[]) {
                 mode = DETECTOR_COUNT;
             } else if (strcmp(selected, "account-targeting") == 0) {
                 mode = DETECTOR_ACCOUNT_TARGETING;
+            } else if (strcmp(selected, "cross-host") == 0) {
+                mode = DETECTOR_CROSS_HOST;
             } else {
                 fprintf(stderr, "Unknown detector: %s\n", selected);
                 return EXIT_FAILURE;
@@ -343,35 +449,70 @@ int main(int argc, char *argv[]) {
                 fprintf(stderr, "Error! Invalid argument!\n");
                 return EXIT_FAILURE;
             }
-        } else if (strcmp(argv[i], "--top") == 0){
+        } else if (strcmp(argv[i], "--top") == 0) {
 
-            if (i + 1 >= argc){
+            if (i + 1 >= argc) {
                 fprintf(stderr, "Missing top value!\n");
                 return EXIT_FAILURE;
             }
 
             size_t parsed_top;
 
-            if (!parse_positive_size(argv[++i], &parsed_top)){
+            if (!parse_positive_size(argv[++i], &parsed_top)) {
                 fprintf(stderr, "Failed to parse --top value!\n");
                 return EXIT_FAILURE;
             }
 
             top_k = parsed_top;
             top_provided = true;
+        } else if (strcmp(argv[i], "--cross-host-min") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "ERROR! Missing value for --cross-host-min!\n");
+                return EXIT_FAILURE;
+            }
+
+            if (!parse_positive_size(argv[++i], &config.cross_host_min_hosts)) {
+                fprintf(stderr, "Invalid value for --cross-host-min!\n");
+                return EXIT_FAILURE;
+            }
+        } else if (strcmp(argv[i], "--cross-host-window") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "ERROR! Missing value for --cross-host-window!\n");
+                return EXIT_FAILURE;
+            }
+
+            if (!parse_positive_double(argv[++i], &config.cross_host_window_seconds)) {
+                fprintf(stderr, "Invalid value for --cross-host-window!\n");
+                return EXIT_FAILURE;
+            }
         } else {
             fprintf(stderr, "Unknown argument: %s\n", argv[i]);
             return EXIT_FAILURE;
         }
     }
 
-    if (!count_threshold_set) { config.count_threshold = default_threshold;}
-    if (!burst_threshold_set) { config.burst_threshold = default_threshold;}
-    if (!burst_window_set) {config.burst_window_seconds = default_window;}
-    if (!target_usernames_set) {config.target_min_usernames = default_threshold;}
-    if (!target_window_set) {config.target_window_seconds = default_window;}
+    if (log_path_count == 0) {
+        log_paths[0] = "examples/sample.log";
+        log_path_count = 1;
+    }
 
-    if (!detector_config_is_valid(&config)){
+    if (!count_threshold_set) {
+        config.count_threshold = default_threshold;
+    }
+    if (!burst_threshold_set) {
+        config.burst_threshold = default_threshold;
+    }
+    if (!burst_window_set) {
+        config.burst_window_seconds = default_window;
+    }
+    if (!target_usernames_set) {
+        config.target_min_usernames = default_threshold;
+    }
+    if (!target_window_set) {
+        config.target_window_seconds = default_window;
+    }
+
+    if (!detector_config_is_valid(&config)) {
         fprintf(stderr, "Invalid detector configuration!\n");
         return EXIT_FAILURE;
     }
@@ -394,13 +535,6 @@ int main(int argc, char *argv[]) {
     LogStore *store = NULL;
     IpTable *table = NULL;
     IpRankEntry *top_entries = NULL;
-    FILE *file = NULL;
-    char *line = NULL;
-
-    ParseIssue issue = PARSE_ISSUE_NONE;
-
-    size_t capacity = 0;
-    size_t line_number = 0;
 
     int result = EXIT_FAILURE;
 
@@ -418,42 +552,14 @@ int main(int argc, char *argv[]) {
         goto cleanup;
     }
 
-    file = fopen(log_path, "r");
-
-    if (file == NULL) {
-        fprintf(stderr, "Error while opening file!\n");
-        goto cleanup;
-    }
-
-    while ((getline(&line, &capacity, file)) != -1) {
-        line_number++;
-
-        if (format == LOG_FORMAT_SIMPLE) {
-
-            if (!log_store_parse_simple_line(store, table, line, timezone_mode, &issue)) {
-                if (issue == PARSE_ISSUE_STORAGE_FAILURE) {
-                    fprintf(stderr, "Fatal: Storage failure at line %zu\n", line_number);
-                    goto cleanup;
-                }
-                fprintf(stderr, "Warning: Line %zu: %s\n", line_number, parse_issue_message(issue));
-            }
-        } else {
-            ParseStatus status =
-                log_store_parse_ssh_line(store, table, line, year, timezone_mode, &issue);
-
-            if (status == PARSE_ERROR) {
-
-                if (issue == PARSE_ISSUE_STORAGE_FAILURE) {
-                    fprintf(stderr, "Fatal: Storage failure at line %zu\n", line_number);
-                    goto cleanup;
-                }
-                fprintf(stderr, "Warning! Line %zu: %s\n", line_number, parse_issue_message(issue));
-            }
+    for (size_t i = 0; i < log_path_count; i++) {
+        if (!ingest_log_file(store, log_paths[i], format, year, timezone_mode)) {
+            goto cleanup;
         }
     }
 
-    if (ferror(file)) {
-        fprintf(stderr, "Error while reading the file!\n");
+    if (!detector_populate_ip_table(table, store)) {
+        fprintf(stderr, "Failed to build IP failure table!\n");
         goto cleanup;
     }
 
@@ -465,50 +571,42 @@ int main(int argc, char *argv[]) {
 
     if (mode == DETECTOR_COUNT || mode == DETECTOR_ALL) {
 
-        if (top_provided){
+        if (top_provided) {
 
             size_t table_size = ip_table_size(table);
             size_t effective_k = (top_k < table_size) ? top_k : table_size;
             size_t top_count = 0;
-            
-            if (effective_k > 0){
 
-                if (effective_k > SIZE_MAX / sizeof(*top_entries)){
+            if (effective_k > 0) {
+
+                if (effective_k > SIZE_MAX / sizeof(*top_entries)) {
                     fprintf(stderr, "Too big of a K!\n");
                     goto cleanup;
                 }
 
                 top_entries = malloc(effective_k * sizeof(*top_entries));
 
-                if (top_entries == NULL){
+                if (top_entries == NULL) {
                     fprintf(stderr, "Failed to allocate memory for top entries!\n");
                     goto cleanup;
                 }
 
-                if (!ip_heap_top_k_from_table(
-                    table,
-                    effective_k,
-                    top_entries,
-                    &top_count
-                )){
+                if (!ip_heap_top_k_from_table(table, effective_k, top_entries, &top_count)) {
                     fprintf(stderr, "Failed to find top k from table!\n");
                     goto cleanup;
                 }
             }
-            
+
             printf("\n");
             printf("========== TOP %zu IP ADDRESSES BY FAILED LOGINS ==========\n", top_k);
-            
-            if (top_count == 0){
+
+            if (top_count == 0) {
                 printf("No logins found!\n");
 
             } else {
-                for (size_t i = 0; i < top_count; i++){
-                    printf("%zu. IP ADDRESS: %s -> Failed attempts: %zu\n",
-                            i + 1,
-                            top_entries[i].ip_address,
-                            top_entries[i].failed_attempts
-                    );
+                for (size_t i = 0; i < top_count; i++) {
+                    printf("%zu. IP ADDRESS: %s -> Failed attempts: %zu\n", i + 1,
+                           top_entries[i].ip_address, top_entries[i].failed_attempts);
                 }
             }
         } else {
@@ -519,14 +617,13 @@ int main(int argc, char *argv[]) {
         size_t suspicious_count = 0;
         printf("\n========== SECURITY ALERTS ==========\n");
 
-        if (!detector_find_count_alerts(table, config.count_threshold, print_count_alert, 
-            NULL, &suspicious_count
-        )){
+        if (!detector_find_count_alerts(table, config.count_threshold, print_count_alert, NULL,
+                                        &suspicious_count)) {
             fprintf(stderr, "Failed to detect suspicious IP addresses!\n");
             goto cleanup;
         }
 
-        if (suspicious_count == 0){
+        if (suspicious_count == 0) {
             printf("No suspicious IP addresses found.\n");
         }
 
@@ -536,16 +633,13 @@ int main(int argc, char *argv[]) {
     if (mode == DETECTOR_BURST || mode == DETECTOR_ALL) {
 
         size_t window_alerts = 0;
-        BurstPrintContext burst_ctx = {
-            .timezone_mode = timezone_mode,
-            .window_seconds = config.burst_window_seconds
-        };
+        BurstPrintContext burst_ctx = {.timezone_mode = timezone_mode,
+                                       .window_seconds = config.burst_window_seconds};
         printf("\n========== TIME-WINDOW SECURITY ALERTS ==========\n");
-        
-        if (!detector_find_burst_alerts_in_store(
-            store, config.burst_threshold, config.burst_window_seconds, print_burst_alert, &burst_ctx,
-            &window_alerts
-        )){
+
+        if (!detector_find_burst_alerts_in_store(store, config.burst_threshold,
+                                                 config.burst_window_seconds, print_burst_alert,
+                                                 &burst_ctx, &window_alerts)) {
             fprintf(stderr, "Failed to collect context!\n");
             goto cleanup;
         }
@@ -556,9 +650,9 @@ int main(int argc, char *argv[]) {
         size_t alerts_found = 0;
         printf("\n========== MULTI-ACCOUNT TARGETING ==========\n");
 
-        if (!detector_find_account_targeting_in_store(store, config.target_min_usernames, config.target_window_seconds,
-                                                      print_account_targeting_alert, &timezone_mode,
-                                                      &alerts_found)) {
+        if (!detector_find_account_targeting_in_store(
+                store, config.target_min_usernames, config.target_window_seconds,
+                print_account_targeting_alert, &timezone_mode, &alerts_found)) {
             fprintf(stderr, "Failed to detect account targeting!\n");
             goto cleanup;
         }
@@ -566,15 +660,24 @@ int main(int argc, char *argv[]) {
         printf("\nTotal account-targeting alerts: %zu\n", alerts_found);
     }
 
+    if (mode == DETECTOR_ALL || mode == DETECTOR_CROSS_HOST) {
+        size_t cross_host_alert = 0;
+        printf("\n========== CROSS-HOST ACTIVITY ==========\n");
+
+        if (!detector_find_cross_host_in_store(
+                store, config.cross_host_min_hosts, config.cross_host_window_seconds,
+                print_cross_host_alert, &timezone_mode, &cross_host_alert)) {
+            fprintf(stderr, "Failed to detect cross-host activity!\n");
+            goto cleanup;
+        }
+
+        printf("\nTotal cross-host alerts: %zu\n", cross_host_alert);
+    }
+
     result = EXIT_SUCCESS;
 
 cleanup:
-    free(line);
     free(top_entries);
-
-    if (file != NULL) {
-        fclose(file);
-    }
 
     log_store_destroy(store);
     ip_table_destroy(table);

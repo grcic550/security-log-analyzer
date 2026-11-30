@@ -273,7 +273,7 @@ else
     echo "PASS: Empty timezone rejected"
 fi
 
-output8=$(./build/loganalyzer --file examples/ssh_mixed.log --detector account-targeting --format ssh --year 2026 --timezone utc)
+output8=$(./build/loganalyzer --file examples/ssh_mixed.log --detector account-targeting --format ssh --year 2026 --timezone utc 2>/dev/null)
 
 if printf "%s\n" "$output8" | grep -Fq "Total account-targeting alerts: 1"; then
     echo "PASS: Account-targeting detection"
@@ -399,3 +399,34 @@ else
     echo "PASS: invalid override rejected"
 fi
 
+host_output=$(./build/loganalyzer --file examples/ssh_mixed.log --file examples/ssh_host2.log --format ssh --year 2026 --timezone utc --detector cross-host 2>/dev/null)
+
+if printf "%s\n" "$host_output" | grep -Fq "Total cross-host alerts: 1"; then
+    echo "PASS: finds correct amount of alerts"
+else
+    echo "FAIL: incorrect amount of alerts"
+    exit 1
+fi
+
+if printf  "%s\n" "$host_output" | grep -Fq "Distinct hosts: 2"; then
+    echo "PASS: correct amount of distinct hosts"
+else
+    echo "FAIL: Incorrect amount of distinct hosts"
+    exit 1
+fi
+
+host_output3=$(./build/loganalyzer --file examples/ssh_host2.log --format ssh --year 2026 --timezone utc --detector cross-host --cross-host-min 3 2>/dev/null)
+
+if printf "%s\n" "$host_output3" | grep -Fq "Total cross-host alerts: 0"; then
+    echo "PASS: finds correct amount of alerts"
+else
+    echo "FAIL: incorrect amount of alerts"
+    exit 1
+fi
+
+if ./build/loganalyzer --file examples/ssh_host2.log --format ssh --year 2026 --timezone utc --detector cross-host --cross-host-min 0 > /dev/null 2>&1; then
+    echo "FAIL: cross-host-min with value 0 accepted"
+    exit 1
+else
+    echo "PASS: cross-host-min with value 0 rejected"
+fi

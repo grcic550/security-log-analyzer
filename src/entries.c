@@ -3,15 +3,19 @@
 
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "entries.h"
-#include "ip_table.h"
 
 struct LogEntry {
+    size_t event_id;
+    size_t source_id;
+    size_t line_number;
+
     time_t timestamp;
     char *ip_address;
     char *username;
@@ -32,6 +36,10 @@ typedef struct {
 } ParsedLog;
 
 struct LogStore {
+    char **source_files;
+    size_t source_count;
+    size_t source_capacity;
+
     LogEntry **entries;
     size_t count;
     size_t capacity;
@@ -104,7 +112,7 @@ static bool convert_calendar_time(struct tm *calendar, TimestampMode mode, time_
 
     if (mode == TIMESTAMP_LOCAL) {
         if (is_ambiguous_local_time(&original)) {
-            return false;
+            calendar->tm_isdst = 1;
         }
 
         converted = mktime(calendar);
@@ -207,7 +215,15 @@ static bool is_sshd_process_token(TokenSpan token) {
         return false;
     }
 
-    if (memcmp(token.start, "sshd[", 5) != 0) {
+    size_t prefix_length = 0;
+
+    if (token.length >= 8 && memcmp(token.start, "sshd[", 5) == 0) {
+        prefix_length = 5;
+    } else if (token.length >= 16 && memcmp(token.start, "sshd-session[", 13) == 0) {
+        prefix_length = 13;
+    } else if (token.length >= 13 && memcmp(token.start, "sshd-auth[", 10) == 0) {
+        prefix_length = 10;
+    } else {
         return false;
     }
 
@@ -215,7 +231,7 @@ static bool is_sshd_process_token(TokenSpan token) {
         return false;
     }
 
-    for (size_t i = 5; i < token.length - 2; i++) {
+    for (size_t i = prefix_length; i < token.length - 2; i++) {
         if (!isdigit((unsigned char)token.start[i])) {
             return false;
         }
@@ -376,10 +392,15 @@ LogStore *log_store_create(void) {
     return new_store;
 }
 
-bool log_store_add(LogStore *store, IpTable *table, time_t timestamp, const char *ip_address,
-                   const char *username, const char *hostname, AuthResult result) {
+bool log_store_add_with_source(LogStore *store, time_t timestamp, const char *ip_address,
+                               const char *username, const char *hostname, AuthResult result,
+                               size_t source_id, size_t line_number) {
 
-    if (store == NULL || table == NULL || ip_address == NULL || ip_address[0] == '\0') {
+    if (store == NULL || ip_address == NULL || ip_address[0] == '\0') {
+        return false;
+    }
+
+    if (source_id > store->source_count) {
         return false;
     }
 
@@ -403,16 +424,22 @@ bool log_store_add(LogStore *store, IpTable *table, time_t timestamp, const char
     if (result == AUTH_SUCCESS) {
         store->successful_logins++;
     } else if (result == AUTH_FAILURE) {
-        if (!ip_table_insert(table, ip_address)) {
-            free_log_entry(new_log);
-            return false;
-        }
         store->failed_logins++;
     }
+
+    new_log->event_id = store->count + 1;
+    new_log->source_id = source_id;
+    new_log->line_number = line_number;
 
     store->entries[store->count++] = new_log;
 
     return true;
+}
+
+bool log_store_add(LogStore *store, time_t timestamp, const char *ip_address, const char *username,
+                   const char *hostname, AuthResult result) {
+    return log_store_add_with_source(store, timestamp, ip_address, username, hostname, result, 0,
+                                     0);
 }
 
 size_t log_store_get_count(const LogStore *store) {
@@ -441,6 +468,30 @@ size_t log_store_count_by_event(const LogStore *store, AuthResult result) {
     return store->successful_logins;
 }
 
+const char *log_store_get_source(const LogStore *store, size_t source_id) {
+
+    if (store == NULL || store->source_files == NULL || source_id == 0 ||
+        source_id > store->source_count) {
+        return NULL;
+    }
+
+    return store->source_files[source_id - 1];
+}
+
+static LogEventView build_event_view(const LogStore *store, const LogEntry *entry) {
+
+    LogEventView view = {.event_id = entry->event_id,
+                         .hostname = entry->hostname,
+                         .ip_address = entry->ip_address,
+                         .line_number = entry->line_number,
+                         .result = entry->result,
+                         .source_file = log_store_get_source(store, entry->source_id),
+                         .timestamp = entry->timestamp,
+                         .username = entry->username};
+
+    return view;
+}
+
 void log_store_foreach(const LogStore *store, LogCallback callback, void *context) {
 
     if (store == NULL || callback == NULL) {
@@ -448,11 +499,7 @@ void log_store_foreach(const LogStore *store, LogCallback callback, void *contex
     }
 
     for (size_t i = 0; i < store->count; i++) {
-        LogEventView view = {.timestamp = store->entries[i]->timestamp,
-                             .ip_address = store->entries[i]->ip_address,
-                             .username = store->entries[i]->username,
-                             .hostname = store->entries[i]->hostname,
-                             .result = store->entries[i]->result};
+        LogEventView view = build_event_view(store, store->entries[i]);
 
         callback(&view, context);
     }
@@ -474,11 +521,6 @@ static ParseStatus parse_ssh_fields(const char *line, int year, TimestampMode mo
     char *end = strptime(line, "%b %e %H:%M:%S", &date_time);
 
     if (end == NULL) {
-        set_parse_issue(issue, PARSE_ISSUE_INVALID_TIMESTAMP);
-        return PARSE_ERROR;
-    }
-
-    if (!convert_calendar_time(&date_time, mode, &final_timestamp)) {
         set_parse_issue(issue, PARSE_ISSUE_INVALID_TIMESTAMP);
         return PARSE_ERROR;
     }
@@ -515,6 +557,11 @@ static ParseStatus parse_ssh_fields(const char *line, int year, TimestampMode mo
 
     if (!is_sshd_process_token(process_token)) {
         set_parse_issue(issue, PARSE_ISSUE_INVALID_PROCESS);
+        return PARSE_ERROR;
+    }
+
+    if (!convert_calendar_time(&date_time, mode, &final_timestamp)) {
+        set_parse_issue(issue, PARSE_ISSUE_INVALID_TIMESTAMP);
         return PARSE_ERROR;
     }
 
@@ -641,9 +688,10 @@ static ParseStatus parse_ssh_fields(const char *line, int year, TimestampMode mo
     return PARSE_OK;
 }
 
-ParseStatus log_store_parse_ssh_line(LogStore *store, IpTable *table, const char *line, int year,
-                                     TimestampMode mode, ParseIssue *issue) {
-    if (store == NULL || table == NULL || line == NULL) {
+ParseStatus log_store_parse_ssh_line(LogStore *store, const char *line, int year,
+                                     TimestampMode mode, size_t source_id, size_t line_number,
+                                     ParseIssue *issue) {
+    if (store == NULL || line == NULL) {
         return PARSE_ERROR;
     }
 
@@ -660,9 +708,10 @@ ParseStatus log_store_parse_ssh_line(LogStore *store, IpTable *table, const char
         return status;
     }
 
-    if (!log_store_add(store, table, parsed.timestamp, parsed.ip_address,
-                       parsed.has_username ? parsed.username : NULL,
-                       parsed.has_hostname ? parsed.hostname : NULL, parsed.result)) {
+    if (!log_store_add_with_source(store, parsed.timestamp, parsed.ip_address,
+                                   parsed.has_username ? parsed.username : NULL,
+                                   parsed.has_hostname ? parsed.hostname : NULL, parsed.result,
+                                   source_id, line_number)) {
 
         set_parse_issue(issue, PARSE_ISSUE_STORAGE_FAILURE);
         return PARSE_ERROR;
@@ -768,10 +817,10 @@ bool parse_auth_result(const char *text, AuthResult *result) {
     return parse_auth_span(token, result);
 }
 
-bool log_store_parse_simple_line(LogStore *store, IpTable *table, const char *line,
-                                 TimestampMode mode, ParseIssue *issue) {
+bool log_store_parse_simple_line(LogStore *store, const char *line, TimestampMode mode,
+                                 size_t source_id, size_t line_number, ParseIssue *issue) {
 
-    if (store == NULL || table == NULL || line == NULL) {
+    if (store == NULL || line == NULL) {
         return false;
     }
 
@@ -781,9 +830,10 @@ bool log_store_parse_simple_line(LogStore *store, IpTable *table, const char *li
         return false;
     }
 
-    if (!log_store_add(store, table, parsed.timestamp, parsed.ip_address,
-                       parsed.has_username ? parsed.username : NULL,
-                       parsed.has_hostname ? parsed.hostname : NULL, parsed.result)) {
+    if (!log_store_add_with_source(store, parsed.timestamp, parsed.ip_address,
+                                   parsed.has_username ? parsed.username : NULL,
+                                   parsed.has_hostname ? parsed.hostname : NULL, parsed.result,
+                                   source_id, line_number)) {
 
         set_parse_issue(issue, PARSE_ISSUE_STORAGE_FAILURE);
 
@@ -803,6 +853,78 @@ void log_store_destroy(LogStore *store) {
         free_log_entry(store->entries[i]);
     }
 
+    for (size_t i = 0; i < store->source_count; i++) {
+        free(store->source_files[i]);
+    }
+
+    free(store->source_files);
     free(store->entries);
     free(store);
+}
+
+static bool resize_source_storage(LogStore *store) {
+
+    if (store->source_capacity > SIZE_MAX / 2) {
+        return false;
+    }
+
+    size_t new_capacity = store->source_capacity == 0 ? 4 : store->source_capacity * 2;
+
+    if (new_capacity > SIZE_MAX / sizeof(*store->source_files)) {
+        return false;
+    }
+
+    char **temp = realloc(store->source_files, new_capacity * sizeof(*temp));
+
+    if (temp == NULL) {
+        return false;
+    }
+
+    store->source_files = temp;
+    store->source_capacity = new_capacity;
+
+    return true;
+}
+
+bool log_store_register_source(LogStore *store, const char *source_name, size_t *out_source_id) {
+
+    if (store == NULL || source_name == NULL || out_source_id == NULL || source_name[0] == '\0') {
+        return false;
+    }
+
+    for (size_t i = 0; i < store->source_count; i++) {
+        if (strcmp(store->source_files[i], source_name) == 0) {
+            *out_source_id = i + 1;
+            return true;
+        }
+    }
+
+    if (store->source_count >= store->source_capacity) {
+        if (!resize_source_storage(store)) {
+            return false;
+        }
+    }
+
+    char *copy = malloc(strlen(source_name) + 1);
+    if (copy == NULL) {
+        return false;
+    }
+
+    strcpy(copy, source_name);
+
+    store->source_files[store->source_count++] = copy;
+    *out_source_id = store->source_count;
+
+    return true;
+}
+
+bool log_store_get_event_by_id(const LogStore *store, size_t event_id, LogEventView *out_view) {
+
+    if (store == NULL || out_view == NULL || event_id == 0 || event_id > store->count) {
+        return false;
+    }
+
+    *out_view = build_event_view(store, store->entries[event_id - 1]);
+
+    return true;
 }

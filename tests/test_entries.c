@@ -1,6 +1,10 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "entries.h"
 
@@ -32,12 +36,9 @@ static void test_log_foreach(void) {
     LogStore *store = log_store_create();
     assert(store != NULL);
 
-    IpTable *table = ip_table_create(2);
-    assert(table != NULL);
-
-    assert(log_store_add(store, table, (time_t)1000, "192.168.1.20", NULL, NULL, AUTH_SUCCESS));
-    assert(log_store_add(store, table, (time_t)1020, "192.168.1.40", NULL, NULL, AUTH_FAILURE));
-    assert(log_store_add(store, table, (time_t)1050, "192.168.1.60", NULL, NULL, AUTH_FAILURE));
+    assert(log_store_add(store, (time_t)1000, "192.168.1.20", NULL, NULL, AUTH_SUCCESS));
+    assert(log_store_add(store, (time_t)1020, "192.168.1.40", NULL, NULL, AUTH_FAILURE));
+    assert(log_store_add(store, (time_t)1050, "192.168.1.60", NULL, NULL, AUTH_FAILURE));
 
     TestLogContext context = {0};
 
@@ -47,7 +48,6 @@ static void test_log_foreach(void) {
     assert(context.failed == 2);
 
     log_store_destroy(store);
-    ip_table_destroy(table);
 }
 
 static void test_parse_auth_result(void) {
@@ -78,46 +78,38 @@ static void test_parse_log_line(void) {
     LogStore *store = log_store_create();
     assert(store != NULL);
 
-    IpTable *table = ip_table_create(3);
-    assert(table != NULL);
-
     const char *valid_failed = "2026-11-10T14:30:00 192.168.1.20 LOGIN_FAILED";
     const char *valid_success = "2026-11-10T14:31:00 192.168.1.30 LOGIN_SUCCESS";
     const char *another_failed = "2026-11-10T14:32:00 192.168.1.20 LOGIN_FAILED";
 
-    assert(log_store_parse_simple_line(store, table, valid_failed, TIMESTAMP_LOCAL, NULL));
-    assert(log_store_parse_simple_line(store, table, valid_success, TIMESTAMP_LOCAL, NULL));
-    assert(log_store_parse_simple_line(store, table, another_failed, TIMESTAMP_LOCAL, NULL));
+    assert(log_store_parse_simple_line(store, valid_failed, TIMESTAMP_LOCAL, 0, 0, NULL));
+    assert(log_store_parse_simple_line(store, valid_success, TIMESTAMP_LOCAL, 0, 0, NULL));
+    assert(log_store_parse_simple_line(store, another_failed, TIMESTAMP_LOCAL, 0, 0, NULL));
 
     assert(log_store_get_count(store) == 3);
     assert(log_store_count_by_event(store, AUTH_FAILURE) == 2);
     assert(log_store_count_by_event(store, AUTH_SUCCESS) == 1);
-    assert(ip_table_get_count(table, "192.168.1.20") == 2);
-    assert(ip_table_get_count(table, "192.168.1.30") == 0);
 
     const char *invalid_event = "2026-11-10T14:33:00 192.168.1.40 LOGIN_UNKNOWN";
     const char *invalid_timestamp = "INVALID_DATE 192.168.1.40 LOGIN_FAILED";
     const char *missing_status = "2026-11-10T14:34:00 192.168.1.40";
 
-    assert(!log_store_parse_simple_line(store, table, invalid_event, TIMESTAMP_LOCAL, NULL));
-    assert(!log_store_parse_simple_line(store, table, invalid_timestamp, TIMESTAMP_LOCAL, NULL));
-    assert(!log_store_parse_simple_line(store, table, missing_status, TIMESTAMP_LOCAL, NULL));
+    assert(!log_store_parse_simple_line(store, invalid_event, TIMESTAMP_LOCAL, 0, 0, NULL));
+    assert(!log_store_parse_simple_line(store, invalid_timestamp, TIMESTAMP_LOCAL, 0, 0, NULL));
+    assert(!log_store_parse_simple_line(store, missing_status, TIMESTAMP_LOCAL, 0, 0, NULL));
 
     assert(log_store_get_count(store) == 3);
     assert(log_store_count_by_event(store, AUTH_FAILURE) == 2);
     assert(log_store_count_by_event(store, AUTH_SUCCESS) == 1);
-    assert(ip_table_get_count(table, "192.168.1.40") == 0);
-    assert(ip_table_get_count(table, "192.168.1.20") == 2);
 
     const char *extra_field = "2026-11-10T14:30:00 192.168.1.20 LOGIN_FAILED EXTRA";
     const char *long_status =
         "2026-11-10T14:30:00 192.168.1.20 LOGIN_FAILEDXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX";
 
-    assert(!log_store_parse_simple_line(store, table, extra_field, TIMESTAMP_LOCAL, NULL));
-    assert(!log_store_parse_simple_line(store, table, long_status, TIMESTAMP_LOCAL, NULL));
+    assert(!log_store_parse_simple_line(store, extra_field, TIMESTAMP_LOCAL, 0, 0, NULL));
+    assert(!log_store_parse_simple_line(store, long_status, TIMESTAMP_LOCAL, 0, 0, NULL));
 
     log_store_destroy(store);
-    ip_table_destroy(table);
 }
 
 static void verify_log_metadata(const LogEventView *event, void *context) {
@@ -145,19 +137,15 @@ static void test_log_metadata(void) {
     LogStore *store = log_store_create();
     assert(store != NULL);
 
-    IpTable *table = ip_table_create(2);
-    assert(table != NULL);
-
     char username[] = "ante";
     char hostname[] = "server1";
 
-    assert(log_store_add(store, table, (time_t)1000, "192.168.1.20", username, hostname,
-                         AUTH_FAILURE));
+    assert(log_store_add(store, (time_t)1000, "192.168.1.20", username, hostname, AUTH_FAILURE));
 
     username[0] = 'X';
     hostname[0] = 'X';
 
-    assert(log_store_add(store, table, (time_t)1020, "192.168.1.30", NULL, NULL, AUTH_SUCCESS));
+    assert(log_store_add(store, (time_t)1020, "192.168.1.30", NULL, NULL, AUTH_SUCCESS));
 
     MetadataTestContext context = {0};
 
@@ -166,7 +154,6 @@ static void test_log_metadata(void) {
     assert(context.checked == 2);
 
     log_store_destroy(store);
-    ip_table_destroy(table);
 }
 
 static void verify_ssh_log_metadata(const LogEventView *event, void *context) {
@@ -226,16 +213,12 @@ static void test_parse_ssh_log_line(void) {
     LogStore *store = log_store_create();
     assert(store != NULL);
 
-    IpTable *table = ip_table_create(2);
-    assert(table != NULL);
-
     const char *line = "Nov 10 14:30:15 server1 sshd[1234]: "
                        "Failed password for root from "
                        "192.168.1.20 port 52341 ssh2";
 
-    assert(log_store_parse_ssh_line(store, table, line, 2026, TIMESTAMP_LOCAL, NULL) == PARSE_OK);
+    assert(log_store_parse_ssh_line(store, line, 2026, TIMESTAMP_LOCAL, 0, 0, NULL) == PARSE_OK);
     assert(log_store_get_count(store) == 1);
-    assert(ip_table_get_count(table, "192.168.1.20") == 1);
 
     MetadataTestContext context = {0};
 
@@ -247,30 +230,26 @@ static void test_parse_ssh_log_line(void) {
                                 "Failed password for root from "
                                 "192.168.1.20 port 52341 ssh2\n";
 
-    assert(log_store_parse_ssh_line(store, table, valid_newline, 2026, TIMESTAMP_LOCAL, NULL) ==
+    assert(log_store_parse_ssh_line(store, valid_newline, 2026, TIMESTAMP_LOCAL, 0, 0, NULL) ==
            PARSE_OK);
     assert(log_store_get_count(store) == 2);
-    assert(ip_table_get_count(table, "192.168.1.20") == 2);
 
     const char *missing_ssh2 = "Nov 10 14:30:15 server1 sshd[1234]: "
                                "Failed password for root from "
                                "192.168.1.20 port 52341";
 
-    assert(log_store_parse_ssh_line(store, table, missing_ssh2, 2026, TIMESTAMP_LOCAL, NULL) ==
+    assert(log_store_parse_ssh_line(store, missing_ssh2, 2026, TIMESTAMP_LOCAL, 0, 0, NULL) ==
            PARSE_ERROR);
     assert(log_store_get_count(store) == 2);
-    assert(ip_table_get_count(table, "192.168.1.20") == 2);
 
     const char *unsupported = "Nov 10 14:30:15 server1 sshd[1234]: "
                               "Connection closed by 192.168.1.20 port 52341";
 
-    assert(log_store_parse_ssh_line(store, table, unsupported, 2026, TIMESTAMP_LOCAL, NULL) ==
+    assert(log_store_parse_ssh_line(store, unsupported, 2026, TIMESTAMP_LOCAL, 0, 0, NULL) ==
            PARSE_IGNORED);
     assert(log_store_get_count(store) == 2);
-    assert(ip_table_get_count(table, "192.168.1.20") == 2);
 
     log_store_destroy(store);
-    ip_table_destroy(table);
 }
 
 static void test_parse_ssh_invalid_user(void) {
@@ -278,16 +257,12 @@ static void test_parse_ssh_invalid_user(void) {
     LogStore *store = log_store_create();
     assert(store != NULL);
 
-    IpTable *table = ip_table_create(2);
-    assert(table != NULL);
-
     const char *line = "Nov 10 14:31:00 server1 sshd[1235]: "
                        "Failed password for invalid user admin from "
                        "192.168.1.20 port 52342 ssh2\n";
 
-    assert(log_store_parse_ssh_line(store, table, line, 2026, TIMESTAMP_LOCAL, NULL) == PARSE_OK);
+    assert(log_store_parse_ssh_line(store, line, 2026, TIMESTAMP_LOCAL, 0, 0, NULL) == PARSE_OK);
     assert(log_store_get_count(store) == 1);
-    assert(ip_table_get_count(table, "192.168.1.20") == 1);
 
     MetadataTestContext context = {0};
 
@@ -296,7 +271,6 @@ static void test_parse_ssh_invalid_user(void) {
     assert(context.checked == 1);
 
     log_store_destroy(store);
-    ip_table_destroy(table);
 }
 
 static void test_parse_ssh_success(void) {
@@ -304,16 +278,12 @@ static void test_parse_ssh_success(void) {
     LogStore *store = log_store_create();
     assert(store != NULL);
 
-    IpTable *table = ip_table_create(2);
-    assert(table != NULL);
-
     const char *line = "Nov 10 14:32:00 server1 sshd[1236]: "
                        "Accepted password for ante from "
                        "192.168.1.30 port 52343 ssh2\n";
 
-    assert(log_store_parse_ssh_line(store, table, line, 2026, TIMESTAMP_LOCAL, NULL) == PARSE_OK);
+    assert(log_store_parse_ssh_line(store, line, 2026, TIMESTAMP_LOCAL, 0, 0, NULL) == PARSE_OK);
     assert(log_store_get_count(store) == 1);
-    assert(ip_table_get_count(table, "192.168.1.30") == 0);
 
     MetadataTestContext context = {0};
 
@@ -327,10 +297,9 @@ static void test_parse_ssh_success(void) {
                                  "Accepted password for ante from "
                                  "192.168.1.30 port 52343 ssh2JUNK";
 
-    assert(log_store_parse_ssh_line(store, table, invalid_suffix, 2026, TIMESTAMP_LOCAL, NULL) ==
+    assert(log_store_parse_ssh_line(store, invalid_suffix, 2026, TIMESTAMP_LOCAL, 0, 0, NULL) ==
            PARSE_ERROR);
     assert(log_store_get_count(store) == 1);
-    assert(ip_table_get_count(table, "192.168.1.30") == 0);
     assert(log_store_count_by_event(store, AUTH_SUCCESS) == 1);
     assert(log_store_count_by_event(store, AUTH_FAILURE) == 0);
 
@@ -339,10 +308,9 @@ static void test_parse_ssh_success(void) {
                                      "192.168.1.30 port 52343 ssh2\n"
                                      "UNEXPECTED DATA";
 
-    assert(log_store_parse_ssh_line(store, table, invalid_extra_line, 2026, TIMESTAMP_LOCAL,
-                                    NULL) == PARSE_ERROR);
+    assert(log_store_parse_ssh_line(store, invalid_extra_line, 2026, TIMESTAMP_LOCAL, 0, 0, NULL) ==
+           PARSE_ERROR);
     assert(log_store_get_count(store) == 1);
-    assert(ip_table_get_count(table, "192.168.1.30") == 0);
     assert(log_store_count_by_event(store, AUTH_SUCCESS) == 1);
     assert(log_store_count_by_event(store, AUTH_FAILURE) == 0);
 
@@ -350,10 +318,9 @@ static void test_parse_ssh_success(void) {
                                        "Accepted password for ante from "
                                        "192.168.1.30 ssh2";
 
-    assert(log_store_parse_ssh_line(store, table, invalid_missing_port, 2026, TIMESTAMP_LOCAL,
+    assert(log_store_parse_ssh_line(store, invalid_missing_port, 2026, TIMESTAMP_LOCAL, 0, 0,
                                     NULL) == PARSE_ERROR);
     assert(log_store_get_count(store) == 1);
-    assert(ip_table_get_count(table, "192.168.1.30") == 0);
     assert(log_store_count_by_event(store, AUTH_SUCCESS) == 1);
     assert(log_store_count_by_event(store, AUTH_FAILURE) == 0);
 
@@ -361,23 +328,22 @@ static void test_parse_ssh_success(void) {
                                     "Accepted password for ante from "
                                     "192.168.1.30 port 52343 ssh2\n";
 
-    assert(log_store_parse_ssh_line(store, table, invalid_sshd_part, 2026, TIMESTAMP_LOCAL, NULL) ==
+    assert(log_store_parse_ssh_line(store, invalid_sshd_part, 2026, TIMESTAMP_LOCAL, 0, 0, NULL) ==
            PARSE_ERROR);
     assert(log_store_get_count(store) == 1);
 
     const char *invalid_ip = "2026-11-10T14:30:00 999.999.999.999 LOGIN_FAILED";
 
-    assert(!log_store_parse_simple_line(store, table, invalid_ip, TIMESTAMP_LOCAL, NULL));
+    assert(!log_store_parse_simple_line(store, invalid_ip, TIMESTAMP_LOCAL, 0, 0, NULL));
     assert(log_store_get_count(store) == 1);
 
     const char *cron_event = "Nov 10 14:30:15 server1 cron[1234]: (root) CMD (date)";
 
-    assert(log_store_parse_ssh_line(store, table, cron_event, 2026, TIMESTAMP_LOCAL, NULL) ==
+    assert(log_store_parse_ssh_line(store, cron_event, 2026, TIMESTAMP_LOCAL, 0, 0, NULL) ==
            PARSE_IGNORED);
     assert(log_store_get_count(store) == 1);
 
     log_store_destroy(store);
-    ip_table_destroy(table);
 }
 
 static void test_ssh_parse_status(void) {
@@ -385,32 +351,27 @@ static void test_ssh_parse_status(void) {
     LogStore *store = log_store_create();
     assert(store != NULL);
 
-    IpTable *table = ip_table_create(2);
-    assert(table != NULL);
-
     const char *line = "Nov 14 10:15:00 server1 sshd[1234]: Failed password for root from "
                        "192.168.1.20 port 54321 ssh2";
 
-    assert(log_store_parse_ssh_line(store, table, line, 2026, TIMESTAMP_LOCAL, NULL) == PARSE_OK);
+    assert(log_store_parse_ssh_line(store, line, 2026, TIMESTAMP_LOCAL, 0, 0, NULL) == PARSE_OK);
     assert(log_store_get_count(store) == 1);
-    assert(ip_table_get_count(table, "192.168.1.20") == 1);
 
     const char *connection_closed_event =
         "Nov 14 10:15:05 server1 sshd[1235]: Connection closed by 192.168.1.30 port 54322";
 
-    assert(log_store_parse_ssh_line(store, table, connection_closed_event, 2026, TIMESTAMP_LOCAL,
+    assert(log_store_parse_ssh_line(store, connection_closed_event, 2026, TIMESTAMP_LOCAL, 0, 0,
                                     NULL) == PARSE_IGNORED);
     assert(log_store_get_count(store) == 1);
 
     const char *failed_password_event =
         "Nov 14 10:15:05 server1 sshd[1235]: Failed password for root from";
 
-    assert(log_store_parse_ssh_line(store, table, failed_password_event, 2026, TIMESTAMP_LOCAL,
+    assert(log_store_parse_ssh_line(store, failed_password_event, 2026, TIMESTAMP_LOCAL, 0, 0,
                                     NULL) == PARSE_ERROR);
     assert(log_store_get_count(store) == 1);
 
     log_store_destroy(store);
-    ip_table_destroy(table);
 }
 
 static void test_ssh_parse_with_year_and_time_normalization(void) {
@@ -418,31 +379,28 @@ static void test_ssh_parse_with_year_and_time_normalization(void) {
     LogStore *store = log_store_create();
     assert(store != NULL);
 
-    IpTable *table = ip_table_create(2);
-    assert(table != NULL);
-
     const char *normal_line = "Nov 14 10:15:00 server1 sshd[1234]: Failed password for root from "
                               "192.168.1.20 port 54321 ssh2";
 
-    assert(log_store_parse_ssh_line(store, table, normal_line, 2025, TIMESTAMP_LOCAL, NULL) ==
+    assert(log_store_parse_ssh_line(store, normal_line, 2025, TIMESTAMP_LOCAL, 0, 0, NULL) ==
            PARSE_OK);
     assert(log_store_get_count(store) == 1);
 
     const char *leap_year = "Feb 29 10:15:00 server1 sshd[1234]: Failed password for root from "
                             "192.168.1.20 port 54321 ssh2";
 
-    assert(log_store_parse_ssh_line(store, table, leap_year, 2024, TIMESTAMP_LOCAL, NULL) ==
+    assert(log_store_parse_ssh_line(store, leap_year, 2024, TIMESTAMP_LOCAL, 0, 0, NULL) ==
            PARSE_OK);
     assert(log_store_get_count(store) == 2);
 
-    assert(log_store_parse_ssh_line(store, table, leap_year, 2025, TIMESTAMP_LOCAL, NULL) ==
+    assert(log_store_parse_ssh_line(store, leap_year, 2025, TIMESTAMP_LOCAL, 0, 0, NULL) ==
            PARSE_ERROR);
     assert(log_store_get_count(store) == 2);
 
     const char *invalid_date = "Feb 30 10:15:00 server1 sshd[1234]: Failed password for root from "
                                "192.168.1.20 port 54321 ssh2";
 
-    assert(log_store_parse_ssh_line(store, table, invalid_date, 2026, TIMESTAMP_LOCAL, NULL) ==
+    assert(log_store_parse_ssh_line(store, invalid_date, 2026, TIMESTAMP_LOCAL, 0, 0, NULL) ==
            PARSE_ERROR);
     assert(log_store_get_count(store) == 2);
 
@@ -458,12 +416,10 @@ static void test_ssh_parse_with_year_and_time_normalization(void) {
              "192.168.1.20 port 52341 ssh2",
              hostname);
 
-    assert(log_store_parse_ssh_line(store, table, line, 2026, TIMESTAMP_LOCAL, NULL) ==
-           PARSE_ERROR);
+    assert(log_store_parse_ssh_line(store, line, 2026, TIMESTAMP_LOCAL, 0, 0, NULL) == PARSE_ERROR);
     assert(log_store_get_count(store) == 2);
 
     log_store_destroy(store);
-    ip_table_destroy(table);
 }
 
 static void test_log_store_lifecycle(void) {
@@ -480,29 +436,19 @@ static void test_log_store_lifecycle(void) {
 
 static void test_independant_log_stores(void) {
 
-    IpTable *table1 = ip_table_create(2);
-    assert(table1 != NULL);
-
-    IpTable *table2 = ip_table_create(2);
-    assert(table2 != NULL);
-
     LogStore *store1 = log_store_create();
     LogStore *store2 = log_store_create();
 
     assert(store1 != NULL);
     assert(store2 != NULL);
 
-    assert(log_store_add(store1, table1, (time_t)1000, "192.168.1.20", "root", "server1",
-                         AUTH_FAILURE));
+    assert(log_store_add(store1, (time_t)1000, "192.168.1.20", "root", "server1", AUTH_FAILURE));
 
-    assert(log_store_add(store1, table1, (time_t)1010, "192.168.1.20", "test", "server1",
-                         AUTH_FAILURE));
+    assert(log_store_add(store1, (time_t)1010, "192.168.1.20", "test", "server1", AUTH_FAILURE));
 
-    assert(log_store_add(store1, table1, (time_t)1020, "192.168.1.20", "support", "server1",
-                         AUTH_SUCCESS));
+    assert(log_store_add(store1, (time_t)1020, "192.168.1.20", "support", "server1", AUTH_SUCCESS));
 
-    assert(log_store_add(store2, table2, (time_t)1375, "192.168.1.20", "root", "server5",
-                         AUTH_FAILURE));
+    assert(log_store_add(store2, (time_t)1375, "192.168.1.20", "root", "server5", AUTH_FAILURE));
 
     assert(log_store_get_count(store1) == 3);
     assert(log_store_get_count(store2) == 1);
@@ -513,13 +459,8 @@ static void test_independant_log_stores(void) {
     assert(log_store_count_by_event(store1, AUTH_SUCCESS) == 1);
     assert(log_store_count_by_event(store2, AUTH_SUCCESS) == 0);
 
-    assert(ip_table_get_count(table1, "192.168.1.20") == 2);
-    assert(ip_table_get_count(table2, "192.168.1.20") == 1);
-
     log_store_destroy(store1);
     log_store_destroy(store2);
-    ip_table_destroy(table1);
-    ip_table_destroy(table2);
 }
 static void verify_simple_log_metadata(const LogEventView *event, void *context) {
     MetadataTestContext *test = context;
@@ -540,12 +481,9 @@ static void test_log_store_parse_simple_line(void) {
     LogStore *store = log_store_create();
     assert(store != NULL);
 
-    IpTable *table = ip_table_create(2);
-    assert(table != NULL);
-
     const char *line = "2026-11-16T10:30:00 192.168.1.20 LOGIN_FAILED";
 
-    assert(log_store_parse_simple_line(store, table, line, TIMESTAMP_LOCAL, NULL));
+    assert(log_store_parse_simple_line(store, line, TIMESTAMP_LOCAL, 0, 0, NULL));
     assert(log_store_count_by_event(store, AUTH_FAILURE) == 1);
     assert(log_store_get_count(store) == 1);
 
@@ -555,7 +493,6 @@ static void test_log_store_parse_simple_line(void) {
 
     assert(context.checked == 1);
 
-    ip_table_destroy(table);
     log_store_destroy(store);
 }
 
@@ -564,13 +501,10 @@ static void test_log_store_parse_ssh_line(void) {
     LogStore *store = log_store_create();
     assert(store != NULL);
 
-    IpTable *table = ip_table_create(2);
-    assert(table != NULL);
-
     const char *failed_line = "Nov 14 10:15:00 server1 sshd[1234]: Failed password for root from "
                               "192.168.1.20 port 54321 ssh2";
 
-    assert(log_store_parse_ssh_line(store, table, failed_line, 2026, TIMESTAMP_LOCAL, NULL) ==
+    assert(log_store_parse_ssh_line(store, failed_line, 2026, TIMESTAMP_LOCAL, 0, 0, NULL) ==
            PARSE_OK);
 
     assert(log_store_get_count(store) == 1);
@@ -580,7 +514,7 @@ static void test_log_store_parse_ssh_line(void) {
     const char *line_ignored =
         "Nov 14 10:15:05 server1 sshd[1235]: Connection closed by 192.168.1.30 port 54322";
 
-    assert(log_store_parse_ssh_line(store, table, line_ignored, 2025, TIMESTAMP_LOCAL, NULL) ==
+    assert(log_store_parse_ssh_line(store, line_ignored, 2025, TIMESTAMP_LOCAL, 0, 0, NULL) ==
            PARSE_IGNORED);
 
     assert(log_store_get_count(store) == 1);
@@ -590,13 +524,12 @@ static void test_log_store_parse_ssh_line(void) {
     const char *malformed_line =
         "Nov 14 10:15:15 server1 sshd[1237]: Failed password for root from";
 
-    assert(log_store_parse_ssh_line(store, table, malformed_line, 2025, TIMESTAMP_LOCAL, NULL) ==
+    assert(log_store_parse_ssh_line(store, malformed_line, 2025, TIMESTAMP_LOCAL, 0, 0, NULL) ==
            PARSE_ERROR);
     assert(log_store_get_count(store) == 1);
     assert(log_store_count_by_event(store, AUTH_FAILURE) == 1);
     assert(log_store_count_by_event(store, AUTH_SUCCESS) == 0);
 
-    ip_table_destroy(table);
     log_store_destroy(store);
 }
 
@@ -613,17 +546,13 @@ static void test_utc_timezone_parsing(void) {
     LogStore *store = log_store_create();
     assert(store != NULL);
 
-    IpTable *table = ip_table_create(2);
-    assert(table != NULL);
-
     const char *utc_timezone_line = "1970-01-01T00:00:00 192.168.1.20 LOGIN_FAILED";
 
-    assert(log_store_parse_simple_line(store, table, utc_timezone_line, TIMESTAMP_UTC, NULL));
+    assert(log_store_parse_simple_line(store, utc_timezone_line, TIMESTAMP_UTC, 0, 0, NULL));
 
     log_store_foreach(store, verify_timezone, NULL);
 
     log_store_destroy(store);
-    ip_table_destroy(table);
 }
 
 static void test_error_response_description(void) {
@@ -631,14 +560,11 @@ static void test_error_response_description(void) {
     LogStore *store = log_store_create();
     assert(store != NULL);
 
-    IpTable *table = ip_table_create(2);
-    assert(table != NULL);
-
     ParseIssue issue = PARSE_ISSUE_NONE;
 
     const char *invalid_ip = "2026-11-14T10:15:00 banana LOGIN_FAILED";
 
-    assert(!log_store_parse_simple_line(store, table, invalid_ip, TIMESTAMP_UTC, &issue));
+    assert(!log_store_parse_simple_line(store, invalid_ip, TIMESTAMP_UTC, 0, 0, &issue));
 
     assert(issue == PARSE_ISSUE_INVALID_IP);
     assert(log_store_get_count(store) == 0);
@@ -650,7 +576,7 @@ static void test_error_response_description(void) {
                                "192.168.1.20 port abc ssh2";
 
     ParseStatus status =
-        log_store_parse_ssh_line(store, table, invalid_port, 2026, TIMESTAMP_UTC, &issue);
+        log_store_parse_ssh_line(store, invalid_port, 2026, TIMESTAMP_UTC, 0, 0, &issue);
 
     assert(status == PARSE_ERROR);
     assert(issue == PARSE_ISSUE_INVALID_PORT);
@@ -663,7 +589,7 @@ static void test_error_response_description(void) {
                                   "Accepted publickey for ante from "
                                   "192.168.1.30 port 52342 ssh2";
 
-    status = log_store_parse_ssh_line(store, table, publickey_login, 2026, TIMESTAMP_UTC, &issue);
+    status = log_store_parse_ssh_line(store, publickey_login, 2026, TIMESTAMP_UTC, 0, 0, &issue);
 
     assert(status == PARSE_IGNORED);
     assert(issue == PARSE_ISSUE_NONE);
@@ -675,7 +601,7 @@ static void test_error_response_description(void) {
     const char *invalid_date = "INVALID server1 sshd[1234]: "
                                "Failed password for root from 192.168.1.20 port 52341 ssh2";
 
-    assert(log_store_parse_ssh_line(store, table, invalid_date, 2026, TIMESTAMP_UTC, &issue) ==
+    assert(log_store_parse_ssh_line(store, invalid_date, 2026, TIMESTAMP_UTC, 0, 0, &issue) ==
            PARSE_ERROR);
 
     assert(issue == PARSE_ISSUE_INVALID_TIMESTAMP);
@@ -684,13 +610,196 @@ static void test_error_response_description(void) {
 
     const char *missing_hostname = "Nov 14 10:15:00";
 
-    assert(log_store_parse_ssh_line(store, table, missing_hostname, 2026, TIMESTAMP_UTC, &issue) ==
+    assert(log_store_parse_ssh_line(store, missing_hostname, 2026, TIMESTAMP_UTC, 0, 0, &issue) ==
            PARSE_ERROR);
 
     assert(issue == PARSE_ISSUE_MALFORMED_SSH);
 
     log_store_destroy(store);
-    ip_table_destroy(table);
+}
+
+static void test_log_store_source_registry(void) {
+
+    LogStore *store = log_store_create();
+    assert(store != NULL);
+
+    size_t id1 = 0;
+    size_t id2 = 0;
+    size_t id3 = 0;
+    size_t id4 = 0;
+    size_t id5 = 0;
+    size_t id6 = 0;
+    size_t id_dup = 0;
+    assert(log_store_register_source(store, "web1.log", &id1));
+    assert(log_store_register_source(store, "db2.log", &id2));
+
+    assert(id1 == 1);
+    assert(id2 == 2);
+
+    assert(strcmp(log_store_get_source(store, 1), "web1.log") == 0);
+    assert(strcmp(log_store_get_source(store, 2), "db2.log") == 0);
+
+    assert(log_store_register_source(store, "web1.log", &id_dup));
+
+    assert(id_dup == 1);
+
+    assert(log_store_register_source(store, "s3.log", &id3));
+
+    assert(log_store_register_source(store, "s4.log", &id4));
+
+    assert(log_store_register_source(store, "s5.log", &id5));
+
+    assert(log_store_register_source(store, "s6.log", &id6));
+
+    assert(id3 == 3);
+    assert(id4 == 4);
+    assert(id5 == 5);
+    assert(id6 == 6);
+
+    assert(!log_store_register_source(NULL, "web1.log", &id1));
+    assert(!log_store_register_source(store, NULL, &id1));
+    assert(!log_store_register_source(store, "", &id1));
+    assert(!log_store_register_source(store, "web1.log", NULL));
+
+    assert(log_store_get_source(store, 0) == NULL);
+    assert(log_store_get_source(store, 99) == NULL);
+
+    log_store_destroy(store);
+}
+
+static void test_store_event_provenance_and_lookup(void) {
+
+    LogStore *store = log_store_create();
+    assert(store != NULL);
+
+    size_t id_s1 = 0;
+    size_t id_s2 = 0;
+
+    assert(log_store_register_source(store, "web1.log", &id_s1));
+    assert(log_store_register_source(store, "db1.log", &id_s2));
+
+    assert(log_store_add_with_source(store, (time_t)1000, "192.168.1.20", "root", "server1",
+                                     AUTH_FAILURE, id_s1, 14));
+
+    assert(log_store_add(store, (time_t)1010, "192.168.1.20", "backup", "server1", AUTH_FAILURE));
+
+    assert(log_store_add_with_source(store, (time_t)1020, "192.168.1.20", "admin", "server1",
+                                     AUTH_FAILURE, id_s2, 99));
+
+    assert(!log_store_add_with_source(store, (time_t)2000, "192.168.1.20", "test", "server1",
+                                      AUTH_FAILURE, 999, 1));
+
+    assert(log_store_get_count(store) == 3);
+
+    LogEventView view1 = {0};
+    LogEventView view2 = {0};
+    LogEventView view3 = {0};
+    assert(log_store_get_event_by_id(store, 1, &view1));
+
+    assert(view1.event_id == 1);
+    assert(strcmp(view1.source_file, "web1.log") == 0);
+    assert(view1.line_number == 14);
+
+    assert(log_store_get_event_by_id(store, 2, &view2));
+
+    assert(view2.event_id == 2);
+    assert(view2.source_file == NULL);
+    assert(view2.line_number == 0);
+
+    assert(log_store_get_event_by_id(store, 3, &view3));
+
+    assert(view3.event_id == 3);
+    assert(strcmp(view3.source_file, "db1.log") == 0);
+    assert(view3.line_number == 99);
+
+    assert(!log_store_get_event_by_id(store, 0, &view1));
+    assert(!log_store_get_event_by_id(store, 4, &view1));
+    assert(!log_store_get_event_by_id(NULL, 2, &view2));
+    assert(!log_store_get_event_by_id(store, 2, NULL));
+
+    log_store_destroy(store);
+}
+
+static void test_openssh_98_process_tokens(void) {
+
+    LogStore *store = log_store_create();
+    assert(store != NULL);
+
+    const char *line1 = "Nov 10 14:30:15 server1 sshd-session[4321]: Failed password for root from "
+                        "192.168.1.20 port 52341 ssh2";
+    const char *line2 = "Nov 10 14:31:00 server1 sshd-auth[5678]: Accepted password for admin from "
+                        "192.168.1.21 port 52342 ssh2";
+    const char *line3 = "Nov 10 14:32:00 server1 sshd-evil[123]: Failed password for root from "
+                        "192.168.1.20 port 52341 ssh2";
+    const char *line4 = "Nov 10 14:33:00 server1 sshd[]: Failed password for root from "
+                        "192.168.1.20 port 52341 ssh2";
+
+    ParseIssue issue1 = PARSE_ISSUE_NONE;
+
+    assert(log_store_parse_ssh_line(store, line1, 2026, TIMESTAMP_UTC, 0, 10, &issue1) == PARSE_OK);
+
+    assert(issue1 == PARSE_ISSUE_NONE);
+
+    ParseIssue issue2 = PARSE_ISSUE_NONE;
+    assert(log_store_parse_ssh_line(store, line2, 2026, TIMESTAMP_UTC, 0, 11, &issue2) == PARSE_OK);
+
+    assert(issue2 == PARSE_ISSUE_NONE);
+
+    ParseIssue issue3 = PARSE_ISSUE_NONE;
+    assert(log_store_parse_ssh_line(store, line3, 2026, TIMESTAMP_UTC, 0, 12, &issue3) ==
+           PARSE_ERROR);
+    assert(issue3 == PARSE_ISSUE_INVALID_PROCESS);
+
+    ParseIssue issue4 = PARSE_ISSUE_NONE;
+    assert(log_store_parse_ssh_line(store, line4, 2026, TIMESTAMP_UTC, 0, 13, &issue4) ==
+           PARSE_ERROR);
+    assert(issue4 == PARSE_ISSUE_INVALID_PROCESS);
+
+    assert(log_store_get_count(store) == 2);
+
+    log_store_destroy(store);
+}
+
+static void test_dst_gap_and_fallbacK_local(void) {
+
+    LogStore *store = log_store_create();
+    assert(store != NULL);
+
+    assert(setenv("TZ", "Europe/Zagreb", 1) == 0);
+    tzset();
+
+    const char *invalid_line1 = "2026-03-29T02:30:00 192.168.1.20 LOGIN_FAILED";
+    ParseIssue issue = PARSE_ISSUE_NONE;
+
+    assert(!log_store_parse_simple_line(store, invalid_line1, TIMESTAMP_LOCAL, 0, 0, &issue));
+
+    assert(issue == PARSE_ISSUE_INVALID_TIMESTAMP);
+
+    const char *invalid_line2 = "Mar 29 02:30:00 server1 cron[100]: CMD (/usr/bin/backup)";
+
+    assert(log_store_parse_ssh_line(store, invalid_line2, 2026, TIMESTAMP_LOCAL, 0, 0, &issue) ==
+           PARSE_IGNORED);
+
+    const char *valid_line1 = "2026-10-25T02:30:00 192.168.1.20 LOGIN_FAILED";
+    const char *valid_line2 = "2026-10-25T00:30:00 192.168.1.20 LOGIN_FAILED";
+
+    assert(log_store_parse_simple_line(store, valid_line1, TIMESTAMP_LOCAL, 0, 0, &issue));
+
+    assert(log_store_parse_simple_line(store, valid_line2, TIMESTAMP_UTC, 0, 0, &issue));
+
+    LogEventView view1 = {0};
+    LogEventView view2 = {0};
+
+    assert(log_store_get_event_by_id(store, 1, &view1));
+
+    assert(log_store_get_event_by_id(store, 2, &view2));
+
+    assert(view1.timestamp == view2.timestamp);
+
+    assert(unsetenv("TZ") == 0);
+    tzset();
+
+    log_store_destroy(store);
 }
 
 int main(void) {
@@ -710,6 +819,10 @@ int main(void) {
     test_log_store_parse_ssh_line();
     test_utc_timezone_parsing();
     test_error_response_description();
+    test_log_store_source_registry();
+    test_store_event_provenance_and_lookup();
+    test_openssh_98_process_tokens();
+    test_dst_gap_and_fallbacK_local();
 
     printf("All entries test pass!!\n\n");
 

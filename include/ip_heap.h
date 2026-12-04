@@ -22,7 +22,7 @@ bool ip_heap_peek_min(const IpMinHeap *heap, IpRankEntry *out);
 bool ip_heap_pop_min(IpMinHeap *heap, IpRankEntry *out);
 bool ip_heap_replace_min(IpMinHeap *heap, IpRankEntry entry);
 
-bool ip_heap_top_k_from_table(const IpTable *table, size_t k, IpRankEntry *out_entries, size_t *out_count);
-
+bool ip_heap_top_k_from_table(const IpTable *table, size_t k, IpRankEntry *out_entries,
+                              size_t *out_count);
 
 #endif

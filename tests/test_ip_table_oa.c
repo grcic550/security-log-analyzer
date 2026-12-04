@@ -1,8 +1,9 @@
 #include <assert.h>
 #include <stddef.h>
 #include <stdio.h>
-#include <string.h>
 #include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
 
 #include "ip_table_oa.h"
 
@@ -165,20 +166,14 @@ static void test_oa_robin_hood(void) {
     ip_table_oa_destroy(table);
 }
 
-static void test_oa_no_bloat_on_churn(void){
+static void test_oa_no_bloat_on_churn(void) {
 
     IpTableOA *table = ip_table_oa_create(8);
     assert(table != NULL);
 
-    for (size_t i = 0; i < 200; i++){
-        assert(ip_table_oa_insert(
-            table,
-            "10.0.0.1" 
-        ));
-        assert(ip_table_oa_remove(
-            table,
-            "10.0.0.1"
-        ));
+    for (size_t i = 0; i < 200; i++) {
+        assert(ip_table_oa_insert(table, "10.0.0.1"));
+        assert(ip_table_oa_remove(table, "10.0.0.1"));
     }
 
     assert(ip_table_oa_size(table) == 0);
@@ -187,70 +182,34 @@ static void test_oa_no_bloat_on_churn(void){
     ip_table_oa_destroy(table);
 }
 
-static void test_oa_update_does_not_resize(void){
+static void test_oa_update_does_not_resize(void) {
 
     IpTableOA *table = ip_table_oa_create(8);
     assert(table != NULL);
 
-    assert(ip_table_oa_insert(
-        table,
-        "10.0.0.1"
-    ));
-    assert(ip_table_oa_insert(
-        table,
-        "10.0.0.2"
-    ));
-    assert(ip_table_oa_insert(
-        table,
-        "10.0.0.3"
-    ));
-    assert(ip_table_oa_insert(
-        table,
-        "10.0.0.4"
-    ));
-    assert(ip_table_oa_insert(
-        table,
-        "10.0.0.5"
-    ));
+    assert(ip_table_oa_insert(table, "10.0.0.1"));
+    assert(ip_table_oa_insert(table, "10.0.0.2"));
+    assert(ip_table_oa_insert(table, "10.0.0.3"));
+    assert(ip_table_oa_insert(table, "10.0.0.4"));
+    assert(ip_table_oa_insert(table, "10.0.0.5"));
 
     assert(ip_table_oa_capacity(table) == 8);
 
-    for (size_t i = 0; i < 20; i++){
-        assert(ip_table_oa_insert(
-        table,
-        "10.0.0.1"
-        ));
-        assert(ip_table_oa_insert(
-            table,
-            "10.0.0.2"
-        ));
-        assert(ip_table_oa_insert(
-            table,
-            "10.0.0.3"
-        ));
-        assert(ip_table_oa_insert(
-            table,
-            "10.0.0.4"
-        ));
-        assert(ip_table_oa_insert(
-            table,
-            "10.0.0.5"
-        ));
+    for (size_t i = 0; i < 20; i++) {
+        assert(ip_table_oa_insert(table, "10.0.0.1"));
+        assert(ip_table_oa_insert(table, "10.0.0.2"));
+        assert(ip_table_oa_insert(table, "10.0.0.3"));
+        assert(ip_table_oa_insert(table, "10.0.0.4"));
+        assert(ip_table_oa_insert(table, "10.0.0.5"));
     }
 
     assert(ip_table_oa_capacity(table) == 8);
-    assert(ip_table_oa_get_count(
-        table, "10.0.0.1"
-    ) == 21);
+    assert(ip_table_oa_get_count(table, "10.0.0.1") == 21);
 
     ip_table_oa_destroy(table);
 }
 
-static void verify_visited(
-    const char *ip_address,
-    size_t failed_attempts,
-    void *context
-){
+static void verify_visited(const char *ip_address, size_t failed_attempts, void *context) {
 
     OATestContext *test = context;
 
@@ -260,11 +219,11 @@ static void verify_visited(
     test->sum_failed_attempts += failed_attempts;
 }
 
-static void test_table_oa_randomized_differential(void){
+static void test_table_oa_randomized_differential(void) {
 
     char ip_strings[64][16] = {{0}};
 
-    for (size_t i = 0; i < 64; i++){
+    for (size_t i = 0; i < 64; i++) {
 
         snprintf(ip_strings[i], sizeof(ip_strings[i]), "10.0.0.%zu", i);
     }
@@ -272,44 +231,35 @@ static void test_table_oa_randomized_differential(void){
     size_t expected[64] = {0};
     size_t expected_live_count = 0;
     size_t sum_expected = 0;
-    
+
     IpTableOA *table = ip_table_oa_create(4);
     assert(table != NULL);
 
     srand(12345);
 
-    for (size_t i = 0; i < 5000; i++){
+    for (size_t i = 0; i < 5000; i++) {
         size_t id = (size_t)(rand() % 64);
 
-        if (rand() % 2 == 0){
-            assert(ip_table_oa_insert(
-                table,
-                ip_strings[id]
-            ));
+        if (rand() % 2 == 0) {
+            assert(ip_table_oa_insert(table, ip_strings[id]));
 
             expected[id]++;
         } else {
-            bool removed = ip_table_oa_remove(
-                table,
-                ip_strings[id]
-            );
+            bool removed = ip_table_oa_remove(table, ip_strings[id]);
 
             assert(removed == (expected[id] > 0));
             expected[id] = 0;
         }
 
-        if (i % 50 == 49){
+        if (i % 50 == 49) {
             expected_live_count = 0;
             sum_expected = 0;
 
-            for (size_t j = 0; j < 64; j++){
-            
-                assert(ip_table_oa_get_count(
-                    table,
-                    ip_strings[j]
-                ) == expected[j]);
-                
-                if (expected[j] != 0){
+            for (size_t j = 0; j < 64; j++) {
+
+                assert(ip_table_oa_get_count(table, ip_strings[j]) == expected[j]);
+
+                if (expected[j] != 0) {
                     expected_live_count++;
                 }
 
@@ -322,14 +272,51 @@ static void test_table_oa_randomized_differential(void){
 
     OATestContext context = {0};
 
-    ip_table_oa_foreach(
-        table,
-        verify_visited,
-        &context
-    );
+    ip_table_oa_foreach(table, verify_visited, &context);
 
     assert(context.visited == expected_live_count);
     assert(context.sum_failed_attempts == sum_expected);
+
+    ip_table_oa_destroy(table);
+}
+
+static void make_ab_ba_ipv6(uint32_t i, char out[40]){
+    const char *slots[12];
+    for (uint32_t b = 0; b < 12; b++){
+        slots[b] = ((i >> b) & 1U) ? "BA" : "Ab";
+    }
+
+    snprintf(out, 40, "2001:db8:%s%s:%s%s:%s%s:%s%s:%s%s:%s%s",
+            slots[0], slots[1],
+            slots[2], slots[3],
+            slots[4], slots[5],
+            slots[6], slots[7],
+            slots[8], slots[9],
+            slots[10], slots[11]
+    );
+}
+
+static void test_collision_flood_stress(void){
+
+    IpTableOA *table = ip_table_oa_create(8);
+    assert(table != NULL);
+
+    char ip[40];
+
+    for (uint32_t i = 0; i < 4096; i++){
+        make_ab_ba_ipv6(i, ip);
+        assert(ip_table_oa_insert(table, ip));
+    }
+
+    assert(ip_table_oa_size(table) == 4096);
+
+    for(uint32_t i = 0; i < 4096; i++){
+        make_ab_ba_ipv6(i, ip);
+        assert(ip_table_oa_get_count(table, ip) == 1);
+    }
+
+    size_t max_psl = ip_table_oa_max_psl(table);
+    assert(max_psl <= 64);
 
     ip_table_oa_destroy(table);
 }
@@ -343,6 +330,7 @@ int main(void) {
     test_oa_no_bloat_on_churn();
     test_oa_update_does_not_resize();
     test_table_oa_randomized_differential();
+    test_collision_flood_stress();
 
     printf("All tests pass!!\n\n");
 

@@ -1,8 +1,8 @@
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdint.h>
 
 #include "ip_heap.h"
 
@@ -25,27 +25,19 @@ static bool is_worse_rank(const IpRankEntry *a, const IpRankEntry *b) {
     return strcmp(a->ip_address, b->ip_address) > 0;
 }
 
-static void collect_top_k_callback(
-    const char *ip_address,
-    size_t failed_attempts,
-    void *context
-){
+static void collect_top_k_callback(const char *ip_address, size_t failed_attempts, void *context) {
 
     IpMinHeap *heap = context;
 
-    IpRankEntry candidate = {
-        .ip_address = ip_address,
-        .failed_attempts = failed_attempts
-    };
+    IpRankEntry candidate = {.ip_address = ip_address, .failed_attempts = failed_attempts};
 
-    if (heap->size < heap->capacity){
+    if (heap->size < heap->capacity) {
         ip_heap_push(heap, candidate);
     } else {
-        if (is_worse_rank(&heap->nodes[0], &candidate)){
+        if (is_worse_rank(&heap->nodes[0], &candidate)) {
             ip_heap_replace_min(heap, candidate);
         }
     }
-
 }
 
 static bool swap_entries(IpRankEntry *a, IpRankEntry *b) {
@@ -209,25 +201,21 @@ bool ip_heap_replace_min(IpMinHeap *heap, IpRankEntry entry) {
     return true;
 }
 
-bool ip_heap_top_k_from_table(
-    const IpTable *table,
-    size_t k,
-    IpRankEntry *out_entries,
-    size_t *out_count
-){
+bool ip_heap_top_k_from_table(const IpTable *table, size_t k, IpRankEntry *out_entries,
+                              size_t *out_count) {
 
-    if (table == NULL || out_count == NULL){
+    if (table == NULL || out_count == NULL) {
         return false;
     }
 
     size_t table_size = ip_table_size(table);
 
-    if (k == 0 || table_size == 0){
+    if (k == 0 || table_size == 0) {
         *out_count = 0;
         return true;
     }
 
-    if (out_entries == NULL){
+    if (out_entries == NULL) {
         return false;
     }
 
@@ -235,20 +223,16 @@ bool ip_heap_top_k_from_table(
 
     IpMinHeap *heap = ip_heap_create(effective_k);
 
-    if (heap == NULL){
+    if (heap == NULL) {
         fprintf(stderr, "Failed to allocate memory for heap!\n");
         return false;
     }
 
-    ip_table_foreach(
-        table,
-        collect_top_k_callback,
-        heap
-    );
+    ip_table_foreach(table, collect_top_k_callback, heap);
 
     size_t count = ip_heap_size(heap);
 
-    for (size_t i = count; i > 0; i--){
+    for (size_t i = count; i > 0; i--) {
         ip_heap_pop_min(heap, &out_entries[i - 1]);
     }
 

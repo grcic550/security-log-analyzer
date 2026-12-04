@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#define DEFAULT_MAX_LINE_BYTES 65536U
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -18,9 +19,36 @@
 #define MAX_INPUT_FILES 64
 
 typedef struct {
+    const LogStore *store;
     TimestampMode timezone_mode;
     double window_seconds;
-} BurstPrintContext;
+
+} AlertPrintContext;
+
+static void print_alert_evidence(
+    const LogStore *store, 
+    const size_t *event_ids,
+    size_t count
+){
+    if (store == NULL || event_ids == NULL || count == 0){
+        return;
+    }
+
+    printf("\nEvidence (%zu events):\n", count);
+    for (size_t i = 0; i < count; i++){
+        LogEventView view = {0};
+
+        if(!log_store_get_event_by_id(store, event_ids[i], &view)){
+            printf("- event #%zu <unavailable>\n", i);
+            continue;
+        }
+
+        printf("- event #%zu (%s:%zu)\n", view.event_id,
+            view.source_file != NULL ? view.source_file : "<unknown>",
+            view.line_number
+        );
+    }
+}
 
 static const char *parse_issue_message(ParseIssue issue) {
 
@@ -81,17 +109,17 @@ static bool format_timestamp(time_t timestamp, TimestampMode mode, char *buffer,
 
 static void print_account_targeting_alert(const AccountTargetingAlert *alert, void *context) {
 
-    if (context == NULL) {
+    if (alert == NULL || context == NULL) {
         fprintf(stderr, "Missing timezone context!\n");
         return;
     }
 
-    const TimestampMode *mode = context;
+    const AlertPrintContext *ctx = context;
     char start[64];
     char end[64];
 
-    if (!format_timestamp(alert->window_start, *mode, start, sizeof(start)) ||
-        !format_timestamp(alert->window_end, *mode, end, sizeof(end))) {
+    if (!format_timestamp(alert->window_start, ctx->timezone_mode, start, sizeof(start)) ||
+        !format_timestamp(alert->window_end, ctx->timezone_mode, end, sizeof(end))) {
 
         fprintf(stderr, "Failed to format alert timestamp!\n");
         return;
@@ -103,6 +131,8 @@ static void print_account_targeting_alert(const AccountTargetingAlert *alert, vo
     printf("Distinct usernames: %-21zu\n", alert->distinct_usernames);
     printf("Window start: %-21s\n", start);
     printf("Window end: %-21s\n", end);
+
+    print_alert_evidence(ctx->store, alert->event_ids, alert->event_id_count);
 }
 
 static void print_burst_alert(const BurstAlert *alert, void *context) {
@@ -112,7 +142,7 @@ static void print_burst_alert(const BurstAlert *alert, void *context) {
         return;
     }
 
-    const BurstPrintContext *ctx = context;
+    const AlertPrintContext *ctx = context;
     char start[64];
     char end[64];
 
@@ -129,6 +159,8 @@ static void print_burst_alert(const BurstAlert *alert, void *context) {
     printf("Window size: %g seconds \n", ctx->window_seconds);
     printf("Window start: %-21s\n", start);
     printf("Window end: %-21s\n", end);
+
+    print_alert_evidence(ctx->store, alert->event_ids, alert->event_id_count);
 }
 
 static void print_count_alert(const CountAlert *alert, void *context) {
@@ -142,17 +174,17 @@ static void print_count_alert(const CountAlert *alert, void *context) {
 }
 
 static void print_cross_host_alert(const CrossHostAlert *alert, void *context) {
-    if (context == NULL) {
+    if (context == NULL || alert == NULL) {
         fprintf(stderr, "Missing timezone context!\n");
         return;
     }
 
-    const TimestampMode *mode = context;
+    const AlertPrintContext *ctx = context;
     char start[64];
     char end[64];
 
-    if (!format_timestamp(alert->window_start, *mode, start, sizeof(start)) ||
-        !format_timestamp(alert->window_end, *mode, end, sizeof(end))) {
+    if (!format_timestamp(alert->window_start, ctx->timezone_mode, start, sizeof(start)) ||
+        !format_timestamp(alert->window_end, ctx->timezone_mode, end, sizeof(end))) {
 
         fprintf(stderr, "Failed to format alert timestamp!\n");
         return;
@@ -164,17 +196,52 @@ static void print_cross_host_alert(const CrossHostAlert *alert, void *context) {
     printf("Distinct hosts: %-21zu\n", alert->distinct_hosts);
     printf("Window start: %-21s\n", start);
     printf("Window end: %-21s\n", end);
+
+    print_alert_evidence(ctx->store, alert->event_ids, alert->event_id_count);
 }
 
-static bool ingest_log_file(LogStore *store, const char *log_path, LogFormat format, int year,
-                            TimestampMode timezone_mode) {
+static void print_distributed_account_alert(const DistributedAccountAlert *alert, void *context){
+
+    if (alert == NULL || context == NULL){
+        fprintf(stderr, "Missing alert or timezone context!\n");
+        return;
+    }
+
+    const AlertPrintContext *ctx = context;
+    char start[64];
+    char end[64];
+
+    if (!format_timestamp(alert->window_start, ctx->timezone_mode, start, sizeof(start)) ||
+        !format_timestamp(alert->window_end, ctx->timezone_mode, end, sizeof(end))
+    ){
+        fprintf(stderr, "Failed to format alert timestamp!\n");
+        return;
+    }
+
+    printf("\n[DISTRIBUTED-ACCOUNT ACTIVITY]\n");
+    printf("Username: %-21s\n", alert->username);
+    printf("Failed attempts: %-21zu\n", alert->failed_attempts);
+    printf("Distinct IPs: %-21zu\n", alert->distinct_ips);
+    printf("Window start: %-21s\n", start);
+    printf("Window end: %-21s\n", end);
+
+    print_alert_evidence(ctx->store, alert->event_ids, alert->event_id_count);
+}
+
+static bool ingest_log_file(
+    LogStore *store, const char *log_path, LogFormat format, int year,
+    TimestampMode timezone_mode, SshParseStats *ssh_stats, size_t max_line_bytes,
+    bool max_line_bytes_provided
+) {
 
     char *line = NULL;
 
     ParseIssue issue = PARSE_ISSUE_NONE;
+    SshYearState year_state = ssh_year_state_init(year);
 
     size_t capacity = 0;
     size_t line_number = 0;
+    ssize_t nread = 0;
 
     FILE *file = fopen(log_path, "r");
     if (file == NULL) {
@@ -189,8 +256,21 @@ static bool ingest_log_file(LogStore *store, const char *log_path, LogFormat for
         return false;
     }
 
-    while ((getline(&line, &capacity, file)) != -1) {
+    while ((nread = getline(&line, &capacity, file)) != -1) {
         line_number++;
+
+        if (max_line_bytes_provided && (size_t)nread > max_line_bytes){
+            fprintf(stderr, "Line %zu exceeds maximum length!\n", line_number);
+            continue;
+        } else if (!max_line_bytes_provided && (size_t)nread > DEFAULT_MAX_LINE_BYTES){
+            fprintf(stderr, "Line %zu exceeds maximum length! \n", line_number);
+            continue;
+        }
+
+        if (memchr(line, '\0', (size_t)nread) != NULL){
+            fprintf(stderr, "Line %zu contains embedded NUL byte!\n", line_number);
+            continue;
+        }
 
         if (format == LOG_FORMAT_SIMPLE) {
 
@@ -207,8 +287,8 @@ static bool ingest_log_file(LogStore *store, const char *log_path, LogFormat for
                         parse_issue_message(issue));
             }
         } else {
-            ParseStatus status = log_store_parse_ssh_line(store, line, year, timezone_mode,
-                                                          source_id, line_number, &issue);
+            ParseStatus status = log_store_parse_ssh_line_ex(
+                store, line, &year_state, timezone_mode, source_id, line_number, &issue, ssh_stats);
 
             if (status == PARSE_ERROR) {
 
@@ -247,13 +327,15 @@ int main(int argc, char *argv[]) {
     DetectorConfig config = detector_config_default();
     size_t default_threshold = config.count_threshold;
     double default_window = config.burst_window_seconds;
+    size_t max_line_bytes = 0;
 
     bool count_threshold_set = false;
     bool burst_threshold_set = false;
     bool burst_window_set = false;
     bool target_usernames_set = false;
     bool target_window_set = false;
-
+    bool max_line_bytes_provided = false;
+ 
     int year = 2026;
     size_t top_k = 0;
 
@@ -389,6 +471,8 @@ int main(int argc, char *argv[]) {
                 mode = DETECTOR_ACCOUNT_TARGETING;
             } else if (strcmp(selected, "cross-host") == 0) {
                 mode = DETECTOR_CROSS_HOST;
+            } else if (strcmp(selected, "distributed") == 0){
+                mode = DETECTOR_DISTRIBUTED;
             } else {
                 fprintf(stderr, "Unknown detector: %s\n", selected);
                 return EXIT_FAILURE;
@@ -485,7 +569,45 @@ int main(int argc, char *argv[]) {
                 fprintf(stderr, "Invalid value for --cross-host-window!\n");
                 return EXIT_FAILURE;
             }
-        } else {
+        } else if (strcmp(argv[i], "--distributed-min-ips") == 0){
+            if (i + 1 >= argc){
+                fprintf(stderr, "ERROR! Missing value for --distributed-min-ips!\n");
+                return EXIT_FAILURE;
+            }
+
+            if (!parse_positive_size(argv[++i], &config.distributed_min_ips)){
+                fprintf(stderr, "Invalid value for --distributed-min-ips!\n");
+                return EXIT_FAILURE;
+            }
+
+        } else if (strcmp(argv[i], "--distributed-window") == 0){
+            if (i + 1 >= argc){
+                fprintf(stderr, "ERROR! Missing value for --distributed-window!\n");
+                return EXIT_FAILURE;
+            }
+
+            if (!parse_positive_double(argv[++i], &config.distributed_window_seconds)){
+                fprintf(stderr, "Invalid value for --distributed-window!\n");
+                return EXIT_FAILURE;
+            }
+
+        } else if (strcmp(argv[i], "--max-line-bytes") == 0){
+            if (i + i > argc){
+                fprintf(stderr, "Missing value for --max-line-bytes!\n");
+                return EXIT_FAILURE;
+            }
+
+            size_t parsed_max_line_bytes = 0;
+
+            if (!parse_positive_size(argv[++i], &parsed_max_line_bytes)){
+                fprintf(stderr, "Invalid value for --max-line-bytes!\n");
+                return EXIT_FAILURE;
+            }
+
+            max_line_bytes = parsed_max_line_bytes;
+            max_line_bytes_provided = true;
+        } 
+        else {
             fprintf(stderr, "Unknown argument: %s\n", argv[i]);
             return EXIT_FAILURE;
         }
@@ -545,6 +667,13 @@ int main(int argc, char *argv[]) {
         goto cleanup;
     }
 
+    AlertPrintContext context = {
+        .store = store,
+        .timezone_mode = timezone_mode,
+        .window_seconds = config.burst_window_seconds
+    };
+
+
     table = ip_table_create(100);
 
     if (table == NULL) {
@@ -552,9 +681,30 @@ int main(int argc, char *argv[]) {
         goto cleanup;
     }
 
+    SshParseStats ssh_stats = {0};
+
     for (size_t i = 0; i < log_path_count; i++) {
-        if (!ingest_log_file(store, log_paths[i], format, year, timezone_mode)) {
+        if (!ingest_log_file(store, log_paths[i], format, year, 
+            timezone_mode, &ssh_stats, max_line_bytes, max_line_bytes_provided
+        )) {
             goto cleanup;
+        }
+    }
+
+    if (format == LOG_FORMAT_SSH) {
+        size_t total_ignored = ssh_stats.ignored_non_sshd + ssh_stats.ignored_unsupported_action +
+                               ssh_stats.ignored_unsupported_method +
+                               ssh_stats.ignored_repeated_non_auth;
+
+        if (total_ignored > 0 || ssh_stats.repeated_messages_expanded > 0) {
+            fprintf(stderr,
+                    "[ssh-parse] expanded_repeated=%zu ignored_total=%zu "
+                    "(non_sshd=%zu unsupported_action=%zu unsupported_method=%zu "
+                    "repeated_non_auth=%zu) parse_errors=%zu\n",
+                    ssh_stats.repeated_messages_expanded, total_ignored,
+                    ssh_stats.ignored_non_sshd, ssh_stats.ignored_unsupported_action,
+                    ssh_stats.ignored_unsupported_method, ssh_stats.ignored_repeated_non_auth,
+                    ssh_stats.parse_errors);
         }
     }
 
@@ -633,13 +783,11 @@ int main(int argc, char *argv[]) {
     if (mode == DETECTOR_BURST || mode == DETECTOR_ALL) {
 
         size_t window_alerts = 0;
-        BurstPrintContext burst_ctx = {.timezone_mode = timezone_mode,
-                                       .window_seconds = config.burst_window_seconds};
         printf("\n========== TIME-WINDOW SECURITY ALERTS ==========\n");
 
         if (!detector_find_burst_alerts_in_store(store, config.burst_threshold,
                                                  config.burst_window_seconds, print_burst_alert,
-                                                 &burst_ctx, &window_alerts)) {
+                                                 &context, &window_alerts)) {
             fprintf(stderr, "Failed to collect context!\n");
             goto cleanup;
         }
@@ -652,7 +800,7 @@ int main(int argc, char *argv[]) {
 
         if (!detector_find_account_targeting_in_store(
                 store, config.target_min_usernames, config.target_window_seconds,
-                print_account_targeting_alert, &timezone_mode, &alerts_found)) {
+                print_account_targeting_alert, &context, &alerts_found)) {
             fprintf(stderr, "Failed to detect account targeting!\n");
             goto cleanup;
         }
@@ -666,12 +814,29 @@ int main(int argc, char *argv[]) {
 
         if (!detector_find_cross_host_in_store(
                 store, config.cross_host_min_hosts, config.cross_host_window_seconds,
-                print_cross_host_alert, &timezone_mode, &cross_host_alert)) {
+                print_cross_host_alert, &context, &cross_host_alert)) {
             fprintf(stderr, "Failed to detect cross-host activity!\n");
             goto cleanup;
         }
 
         printf("\nTotal cross-host alerts: %zu\n", cross_host_alert);
+    }
+
+    if (mode == DETECTOR_ALL || mode == DETECTOR_DISTRIBUTED){
+        
+        size_t distributed_ip_alert = 0;
+
+        printf("\n========== DISTRIBUTED-IP ACTIVITY ==========\n");
+
+        if (!detector_find_distributed_account_in_store(
+            store, config.distributed_min_ips, config.distributed_window_seconds,
+            print_distributed_account_alert, &context, &distributed_ip_alert 
+        )){
+            fprintf(stderr, "Failed to detect distributed-ip activity!\n");
+            goto cleanup;
+        }
+
+        printf("\nTotal distributed-ip alerts: %zu\n", distributed_ip_alert);
     }
 
     result = EXIT_SUCCESS;

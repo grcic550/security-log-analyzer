@@ -21,6 +21,13 @@ typedef enum {
     PARSE_ISSUE_MALFORMED_SSH
 } ParseIssue;
 
+typedef enum {
+    AUTH_METHOD_UNKNOWN = 0,
+    AUTH_METHOD_PASSWORD,
+    AUTH_METHOD_KEYBOARD_INTERACTIVE_PAM,
+    AUTH_METHOD_PUBLICKEY
+} AuthMethod;
+
 typedef struct {
     size_t event_id;
     const char *source_file;
@@ -30,11 +37,38 @@ typedef struct {
     const char *username;
     const char *hostname;
     AuthResult result;
+
+    AuthMethod auth_method;
+    bool invalid_user;
 } LogEventView;
 
 typedef struct LogStore LogStore;
 typedef void (*LogCallback)(const LogEventView *event, void *context);
 typedef enum { PARSE_OK, PARSE_IGNORED, PARSE_ERROR } ParseStatus;
+
+typedef struct {
+    size_t parsed_events;
+    size_t repeated_messages_expanded;
+    size_t ignored_non_sshd;
+    size_t ignored_unsupported_action;
+    size_t ignored_unsupported_method;
+    size_t ignored_repeated_non_auth;
+    size_t parse_errors;
+} SshParseStats;
+
+typedef struct {
+    int current_year;
+    int last_month;
+    bool has_last_month;
+} SshYearState;
+
+SshYearState ssh_year_state_init(int inital_year);
+
+ParseStatus log_store_parse_ssh_line_ex(
+    LogStore *store, const char *line, SshYearState *year_state,
+    TimestampMode mode, size_t source_id, size_t line_number, ParseIssue *issue,
+    SshParseStats *stats
+);
 
 bool log_store_register_source(LogStore *store, const char *source_name, size_t *out_source_id);
 
@@ -56,6 +90,11 @@ bool log_store_parse_simple_line(LogStore *store, const char *line, TimestampMod
 ParseStatus log_store_parse_ssh_line(LogStore *store, const char *line, int year,
                                      TimestampMode mode, size_t source_id, size_t line_number,
                                      ParseIssue *issue);
+
+ParseStatus log_store_parse_ssh_line_with_stats(LogStore *store, const char *line, int year,
+                                                TimestampMode mode, size_t source_id,
+                                                size_t line_number, ParseIssue *issue,
+                                                SshParseStats *stats);
 
 size_t log_store_get_count(const LogStore *store);
 size_t log_store_count_by_event(const LogStore *store, AuthResult result);

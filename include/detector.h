@@ -17,6 +17,9 @@ typedef struct {
     size_t failed_attempts;
     size_t distinct_usernames;
 
+    const size_t *event_ids;
+    size_t event_id_count;
+
 } AccountTargetingAlert;
 
 typedef struct FailureWindowPeak {
@@ -30,16 +33,25 @@ typedef struct {
     time_t window_start;
     time_t window_end;
     size_t failed_attempts;
+
+    const size_t *event_ids;
+    size_t event_id_count;
 } BurstAlert;
 
 typedef struct {
     const char *ip_address;
     size_t failed_attempts;
+
+    const size_t *event_ids;
+    size_t event_id_count;
 } CountAlert;
 
 typedef struct {
     size_t cross_host_min_hosts;
     double cross_host_window_seconds;
+
+    size_t distributed_min_ips;
+    double distributed_window_seconds;
 
     size_t count_threshold;
     size_t burst_threshold;
@@ -49,12 +61,38 @@ typedef struct {
 } DetectorConfig;
 
 typedef struct {
+    const char *username;
+    time_t window_start;
+    time_t window_end;
+    size_t failed_attempts;
+    size_t distinct_ips;
+
+    const size_t *event_ids;
+    size_t event_id_count;
+} DistributedAccountAlert;
+
+/*Note: ip_address/username are borrowed from LogStore whereas event_ids
+ is valid only during the callback invocation*/
+
+ /*Note: Timestamps must be sorted non-decreasing!!*/
+
+typedef void (*DistributedAccountCallback)(const DistributedAccountAlert *alert, void *context);
+
+bool detector_find_distributed_account_in_store(
+    const LogStore *store, size_t min_distinct_ips,
+    double window_seconds, DistributedAccountCallback callback,
+    void *context, size_t *alerts_found
+);
+
+typedef struct {
     const char *ip_address;
-    time_t window_seconds;
     time_t window_end;
     time_t window_start;
     size_t failed_attempts;
     size_t distinct_hosts;
+
+    const size_t *event_ids;
+    size_t event_id_count;
 } CrossHostAlert;
 
 typedef void (*CrossHostCallback)(const CrossHostAlert *alert, void *context);

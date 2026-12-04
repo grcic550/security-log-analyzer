@@ -6,8 +6,9 @@
 #include <string.h>
 
 #include "ip_table_oa.h"
+#include "siphash.h"
 
-typedef enum { SLOT_EMPTY = 0, SLOT_OCCUPIED} SlotState;
+typedef enum { SLOT_EMPTY = 0, SLOT_OCCUPIED } SlotState;
 
 typedef struct {
     SlotState state;
@@ -20,6 +21,8 @@ struct IpTableOA {
     IpSlot *slots;
     size_t capacity;
     size_t count;
+
+    SipHashKey hash_key;
 };
 
 static size_t next_power_of_two(size_t min_capacity) {
@@ -34,33 +37,28 @@ static size_t next_power_of_two(size_t min_capacity) {
         }
 
         cap *= 2;
+
+        if (cap > SIZE_MAX / sizeof(IpSlot)){
+            fprintf(stderr, "Number too big!\n");
+            return 0;
+        }
     }
 
     return cap;
 }
 
-static size_t hash_ip(const char *ip_address) {
+static size_t hash_ip(const char *ip_address, SipHashKey key) {
 
-    unsigned long hash = 5381;
-    unsigned int c;
-
-    while ((c = (unsigned char)*ip_address++) != 0) {
-        hash = ((hash << 5) + hash) + (size_t)c;
+    if (ip_address == NULL){
+        return 0;
     }
 
-    uint64_t h = (uint64_t)hash;
-    h ^= h >> 33;
-    h *= 0xff51afd7ed558ccdULL;
-    h ^= h >> 33;
-    h *= 0xc4ceb9fe1a85ec53ULL;
-    h ^= h >> 33;
-
-    return (size_t)h;
+    return (size_t)(siphash24_str(ip_address, key));
 }
 
-static void insert_slot_robin_hood(IpSlot *slots, size_t capacity, IpSlot incoming) {
+static void insert_slot_robin_hood(IpSlot *slots, size_t capacity, IpSlot incoming, SipHashKey key) {
 
-    size_t idx = hash_ip(incoming.ip_address) & (capacity - 1);
+    size_t idx = hash_ip(incoming.ip_address, key) & (capacity - 1);
 
     incoming.psl = 0;
 
@@ -92,6 +90,10 @@ static bool ip_table_oa_resize(IpTableOA *table) {
 
     size_t new_capacity = table->capacity * 2;
 
+    if (new_capacity > SIZE_MAX / sizeof(*table->slots)){
+        return false;
+    }
+
     IpSlot *new_slots = calloc(new_capacity, sizeof(*new_slots));
 
     if (new_slots == NULL) {
@@ -101,7 +103,7 @@ static bool ip_table_oa_resize(IpTableOA *table) {
 
     for (size_t i = 0; i < table->capacity; i++) {
         if (table->slots[i].state == SLOT_OCCUPIED) {
-            insert_slot_robin_hood(new_slots, new_capacity, table->slots[i]);
+            insert_slot_robin_hood(new_slots, new_capacity, table->slots[i], table->hash_key);
         }
     }
 
@@ -124,6 +126,13 @@ IpTableOA *ip_table_oa_create(size_t initial_capacity) {
         return NULL;
     }
 
+    SipHashKey key = {0};
+
+    if(!siphash_random_key(&key)){
+        return NULL;
+    }
+    
+
     IpTableOA *table = malloc(sizeof(*table));
 
     if (table == NULL) {
@@ -141,6 +150,7 @@ IpTableOA *ip_table_oa_create(size_t initial_capacity) {
 
     table->capacity = capacity;
     table->count = 0;
+    table->hash_key = key;
 
     return table;
 }
@@ -151,7 +161,7 @@ bool ip_table_oa_insert(IpTableOA *table, const char *ip_address) {
         return false;
     }
 
-    size_t idx = hash_ip(ip_address) & (table->capacity - 1);
+    size_t idx = hash_ip(ip_address, table->hash_key) & (table->capacity - 1);
     size_t psl = 0;
 
     while (true) {
@@ -194,7 +204,7 @@ bool ip_table_oa_insert(IpTableOA *table, const char *ip_address) {
 
     IpSlot incoming = {.state = SLOT_OCCUPIED, .ip_address = copy, .failed_attempts = 1, .psl = 0};
 
-    insert_slot_robin_hood(table->slots, table->capacity, incoming);
+    insert_slot_robin_hood(table->slots, table->capacity, incoming, table->hash_key);
     table->count++;
 
     return true;
@@ -206,7 +216,7 @@ bool ip_table_oa_remove(IpTableOA *table, const char *ip_address) {
         return false;
     }
 
-    size_t idx = hash_ip(ip_address) & (table->capacity - 1);
+    size_t idx = hash_ip(ip_address, table->hash_key) & (table->capacity - 1);
     size_t psl = 0;
 
     while (true) {
@@ -221,12 +231,10 @@ bool ip_table_oa_remove(IpTableOA *table, const char *ip_address) {
                 size_t curr = idx;
 
                 while (true) {
-                
+
                     size_t next = (curr + 1) & (table->capacity - 1);
-                    
-                    if (table->slots[next].state == SLOT_EMPTY ||
-                        table->slots[next].psl == 0
-                    ){
+
+                    if (table->slots[next].state == SLOT_EMPTY || table->slots[next].psl == 0) {
                         break;
                     }
 
@@ -240,7 +248,6 @@ bool ip_table_oa_remove(IpTableOA *table, const char *ip_address) {
                 table->slots[curr].psl = 0;
                 table->slots[curr].failed_attempts = 0;
 
-                
                 table->count--;
                 return true;
             }
@@ -261,7 +268,7 @@ size_t ip_table_oa_get_count(const IpTableOA *table, const char *ip_address) {
         return 0;
     }
 
-    size_t index = hash_ip(ip_address) & (table->capacity - 1);
+    size_t index = hash_ip(ip_address, table->hash_key) & (table->capacity - 1);
     size_t psl = 0;
 
     while (true) {

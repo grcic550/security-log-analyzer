@@ -585,11 +585,11 @@ static void test_error_response_description(void) {
 
     issue = PARSE_ISSUE_INVALID_PORT;
 
-    const char *publickey_login = "Nov 14 10:15:00 server1 sshd[1234]: "
-                                  "Accepted publickey for ante from "
-                                  "192.168.1.30 port 52342 ssh2";
+    const char *unsupported_login = "Nov 14 10:15:00 server1 sshd[1234]: "
+                                    "Accepted gssapi-with-mic for ante from "
+                                    "192.168.1.30 port 52342 ssh2";
 
-    status = log_store_parse_ssh_line(store, publickey_login, 2026, TIMESTAMP_UTC, 0, 0, &issue);
+    status = log_store_parse_ssh_line(store, unsupported_login, 2026, TIMESTAMP_UTC, 0, 0, &issue);
 
     assert(status == PARSE_IGNORED);
     assert(issue == PARSE_ISSUE_NONE);
@@ -802,6 +802,379 @@ static void test_dst_gap_and_fallbacK_local(void) {
     log_store_destroy(store);
 }
 
+static void test_same_ipv6_ips_in_different_format(void){
+
+    LogStore *store = log_store_create();
+    assert(store != NULL);
+
+    const char *line1 = "Nov 10 14:30:15 server1 sshd[1234]: Failed password for root from 2001:db8::1 port 52341 ssh2";
+    const char *line2 = "Nov 10 14:30:20 server1 sshd[1235]: Failed password for root from 2001:0db8::0001 port 52342 ssh2";
+    const char *line3 = "Nov 10 14:30:25 server1 sshd[1236]: Failed password for root from 2001:DB8:0:0:0:0:0:1 port 52343 ssh2";
+
+    ParseIssue issue1 = PARSE_ISSUE_NONE;
+
+    assert(log_store_parse_ssh_line(
+        store, line1, 2026, TIMESTAMP_UTC, 0, 0, &issue1 
+    ) == PARSE_OK);
+
+    ParseIssue issue2 = PARSE_ISSUE_NONE;
+
+    assert(log_store_parse_ssh_line(
+        store, line2, 2026, TIMESTAMP_UTC, 0, 10, &issue2
+    ) == PARSE_OK);
+
+    ParseIssue issue3 = PARSE_ISSUE_NONE;
+    
+    assert(log_store_parse_ssh_line(
+        store, line3, 2026, TIMESTAMP_UTC, 0, 15, &issue3
+    ) == PARSE_OK);
+
+    LogEventView view1 = {0};
+
+    assert(log_store_get_event_by_id(store, 1, &view1));
+    assert(strcmp(view1.ip_address, "2001:db8::1") == 0);
+
+    LogEventView view2 = {0};
+
+    assert(log_store_get_event_by_id(store, 2, &view2));
+    assert(strcmp(view2.ip_address, "2001:db8::1") == 0);
+
+    LogEventView view3 = {0};
+
+    assert(log_store_get_event_by_id(store, 3, &view3));
+    assert(strcmp(view3.ip_address, "2001:db8::1") == 0);
+
+    const char *line4 = "Nov 10 14:30:25 server1 sshd[1236]: Failed password for root from ::FFFF:c000:0201 port 52343 ssh2";
+
+    ParseIssue issue4 = PARSE_ISSUE_NONE;
+
+    assert(log_store_parse_ssh_line(
+        store, line4, 2026, TIMESTAMP_UTC, 0, 20, &issue4 
+    ) == PARSE_OK);
+
+    LogEventView view4 = {0};
+
+    assert(log_store_get_event_by_id(store, 4, &view4));
+    assert(strcmp(view4.ip_address, "::ffff:192.0.2.1") == 0);
+
+    const char *valid_line1 = "2026-10-25T02:30:00 2001:db8::1 LOGIN_FAILED";
+    const char *valid_line2 = "2026-10-25T00:30:00 2001:0db8::0001 LOGIN_FAILED";
+    const char *valid_line3 = "2026-10-25T02:30:00 2001:DB8:0:0:0:0:0:1 LOGIN_FAILED";
+    const char *valid_line4 = "2026-10-25T00:30:00 ::FFFF:c000:0201 LOGIN_FAILED";
+
+    LogStore *simple_store = log_store_create();
+    assert(simple_store != NULL);
+
+    ParseIssue simple_issue1 = PARSE_ISSUE_NONE;
+
+    assert(log_store_parse_simple_line(
+        simple_store, valid_line1, TIMESTAMP_UTC, 0, 10, &simple_issue1
+    ));
+
+    ParseIssue simple_issue2 = PARSE_ISSUE_NONE;
+
+    assert(log_store_parse_simple_line(
+        simple_store, valid_line2, TIMESTAMP_UTC, 0, 20, &simple_issue2
+    ));
+
+    ParseIssue simple_issue3 = PARSE_ISSUE_NONE;
+
+    assert(log_store_parse_simple_line(
+        simple_store, valid_line3, TIMESTAMP_UTC, 0, 30, &simple_issue3
+    ));
+
+    LogEventView simple_view1 = {0};
+
+    assert(log_store_get_event_by_id(simple_store, 1, &simple_view1));
+    assert(strcmp(simple_view1.ip_address, "2001:db8::1") == 0);
+
+    LogEventView simple_view2 = {0};
+
+    assert(log_store_get_event_by_id(simple_store, 2, &simple_view2));
+    assert(strcmp(simple_view2.ip_address, "2001:db8::1") == 0);
+
+    LogEventView simple_view3 = {0};
+
+    assert(log_store_get_event_by_id(simple_store, 3, &simple_view3));
+    assert(strcmp(simple_view3.ip_address, "2001:db8::1") == 0);
+
+    ParseIssue simple_issue4 = PARSE_ISSUE_NONE;
+    assert(log_store_parse_simple_line(
+        simple_store, valid_line4, TIMESTAMP_UTC, 0, 40, &simple_issue4
+    ));
+
+    LogEventView simple_view4 = {0};
+
+    assert(log_store_get_event_by_id(simple_store, 4, &simple_view4));
+    assert(strcmp(simple_view4.ip_address, "::ffff:192.0.2.1") == 0);
+
+    const char *invalid_line = "2026-10-25T00:30:00 2001:db8:::1 LOGIN_FAILED";
+    ParseIssue issue5 = PARSE_ISSUE_NONE;
+
+    assert(!log_store_parse_simple_line(
+        simple_store, invalid_line, TIMESTAMP_UTC, 0, 50, &issue5
+    ));
+
+    assert(issue5 == PARSE_ISSUE_INVALID_IP);
+
+    const char *invalid_ssh_line = "Nov 10 14:30:15 server1 sshd[1234]: Failed password for root from 2001:db8:::1 port 52341 ssh2";
+    
+    ParseIssue ssh_issue = PARSE_ISSUE_NONE;
+    assert(log_store_parse_ssh_line(
+        store, invalid_ssh_line, 2026, TIMESTAMP_UTC, 0, 60, 
+        &ssh_issue
+    ) == PARSE_ERROR);
+
+    assert(ssh_issue == PARSE_ISSUE_INVALID_IP);
+
+    log_store_destroy(simple_store);
+    log_store_destroy(store);
+}
+
+static void test_ssh_pam_and_publickey_auth_methods(void){
+
+    LogStore *store = log_store_create();
+    assert(store != NULL);
+
+    ParseIssue issue = PARSE_ISSUE_NONE;
+    LogEventView view;
+    size_t expected_count = 0;
+
+    const char *pam_line1 = "Nov 10 02:00:01 server1 sshd[6000]: Failed keyboard-interactive/pam for root from 203.0.113.66 port 50122 ssh2";
+    const char *pam_line2 = "Nov 10 02:00:05 server1 sshd[6002]: Accepted keyboard-interactive/pam for root from 203.0.113.66 port 50124 ssh2";
+    
+    const char *publickey_failed1 = "Nov 10 02:00:02 server1 sshd[6001]: Failed publickey for invalid user ghost from 203.0.113.66 port 50123 ssh2: RSA SHA256:abc123";
+    const char *publickey_failed2 = "Nov 10 02:00:02 server1 sshd[6001]: Failed publickey for invalid user ghost from 203.0.113.66 port 50123 ssh2";
+    const char *publickey_accepted1 = "Nov 10 02:00:02 server1 sshd[6001]: Accepted publickey for alice from 203.0.113.66 port 50123 ssh2: RSA SHA256:abc123";
+    const char *publickey_accepted2 = "Nov 10 02:00:02 server1 sshd[6001]: Accepted publickey for alice from 203.0.113.66 port 50123 ssh2";
+
+    const char *malformed_protocol_tails1 = "Nov 10 02:00:02 server1 sshd[6001]: Failed publickey for root from 203.0.113.66 port 50123 ssh2:";
+    const char *malformed_protocol_tails2 = "Nov 10 02:00:02 server1 sshd[6001]: Failed password for root from 203.0.113.66 port 50123 ssh2: RSA";
+    const char *non_sshd_exporter = "Nov 10 14:31:10 server1 sshd_exporter[99]: scrape ok";
+    const char *unsupported_method = "Nov 10 14:31:11 server1 sshd[6003]: Failed gssapi-with-mic for root from 203.0.113.66 port 50125 ssh2";
+    const char *repeated_auth = "Nov 10 02:00:40 server1 sshd[6100]: message repeated 5 times: [ Failed password for root from 203.0.113.66 port 50999 ssh2]";
+    const char *repeated_non_auth = "Nov 10 02:00:41 server1 sshd[6100]: message repeated 3 times: [ Connection closed by 203.0.113.66 port 50999]";
+    const char *repeated_bad_count = "Nov 10 02:00:42 server1 sshd[6100]: message repeated 0 times: [ Failed password for root from 203.0.113.66 port 50999 ssh2]";
+    const char *literal_invalid_user = "Nov 10 02:00:43 server1 sshd[6101]: Failed password for invalid from 203.0.113.66 port 50999 ssh2";
+
+    SshParseStats stats = {0};
+
+    assert(log_store_parse_ssh_line_with_stats(
+        store, pam_line1, 2026, TIMESTAMP_UTC,
+        0, 10, &issue, &stats
+    ) == PARSE_OK);
+    expected_count++;
+    assert(log_store_get_count(store) == expected_count);
+    assert(log_store_get_event_by_id(store, 1, &view));
+    assert(view.auth_method == AUTH_METHOD_KEYBOARD_INTERACTIVE_PAM);
+    assert(view.invalid_user == false);
+
+    assert(log_store_parse_ssh_line_with_stats(
+        store, pam_line2, 2026, TIMESTAMP_UTC,
+        0, 11, &issue, &stats
+    ) == PARSE_OK);
+    expected_count++;
+    assert(log_store_get_count(store) == expected_count);
+    assert(log_store_get_event_by_id(store, 2, &view));
+    assert(view.auth_method == AUTH_METHOD_KEYBOARD_INTERACTIVE_PAM);
+    assert(view.invalid_user == false);
+
+    assert(log_store_parse_ssh_line_with_stats(
+        store, publickey_failed1, 2026, TIMESTAMP_UTC,
+        0, 12, &issue, &stats
+    ) == PARSE_OK);
+    expected_count++;
+    assert(log_store_get_count(store) == expected_count);
+    assert(log_store_get_event_by_id(store, 3, &view));
+    assert(view.auth_method == AUTH_METHOD_PUBLICKEY);
+    assert(view.invalid_user == true);
+
+    assert(log_store_parse_ssh_line_with_stats(
+        store, publickey_failed2, 2026, TIMESTAMP_UTC,
+        0, 13, &issue, &stats
+    ) == PARSE_OK);
+    expected_count++;
+    assert(log_store_get_count(store) == expected_count);
+    assert(log_store_get_event_by_id(store, 4, &view));
+    assert(view.auth_method == AUTH_METHOD_PUBLICKEY);
+    assert(view.invalid_user == true);
+
+    assert(log_store_parse_ssh_line_with_stats(
+        store, publickey_accepted1, 2026, TIMESTAMP_UTC,
+        0, 14, &issue, &stats
+    ) == PARSE_OK);
+    expected_count++;
+    assert(log_store_get_count(store) == expected_count);
+    assert(log_store_get_event_by_id(store, 5, &view));
+    assert(view.auth_method == AUTH_METHOD_PUBLICKEY);
+    assert(view.invalid_user == false);
+
+    assert(log_store_parse_ssh_line_with_stats(
+        store, publickey_accepted2, 2026, TIMESTAMP_UTC,
+        0, 15, &issue, &stats
+    ) == PARSE_OK);
+    expected_count++;
+    assert(log_store_get_count(store) == expected_count);
+    assert(log_store_get_event_by_id(store, 6, &view));
+    assert(view.auth_method == AUTH_METHOD_PUBLICKEY);
+    assert(view.invalid_user == false);
+
+    assert(log_store_parse_ssh_line_with_stats(
+        store, literal_invalid_user, 2026, TIMESTAMP_UTC,
+        0, 16, &issue, &stats
+    ) == PARSE_OK);
+    expected_count++;
+    assert(log_store_get_event_by_id(store, expected_count, &view));
+    assert(strcmp(view.username, "invalid") == 0);
+    assert(view.invalid_user == false);
+    assert(view.auth_method == AUTH_METHOD_PASSWORD);
+
+    issue = PARSE_ISSUE_NONE;
+    assert(log_store_parse_ssh_line_with_stats(
+        store, malformed_protocol_tails1, 2026, TIMESTAMP_UTC,
+        0, 17, &issue, &stats
+    ) == PARSE_ERROR);
+    assert(issue == PARSE_ISSUE_MALFORMED_SSH);
+    assert(log_store_get_count(store) == expected_count);
+
+    issue = PARSE_ISSUE_NONE;
+    assert(log_store_parse_ssh_line_with_stats(
+        store, malformed_protocol_tails2, 2026, TIMESTAMP_UTC,
+        0, 18, &issue, &stats
+    ) == PARSE_ERROR);
+    assert(issue == PARSE_ISSUE_MALFORMED_SSH);
+    assert(log_store_get_count(store) == expected_count);
+
+    issue = PARSE_ISSUE_NONE;
+    assert(log_store_parse_ssh_line_with_stats(
+        store, non_sshd_exporter, 2026, TIMESTAMP_UTC,
+        0, 19, &issue, &stats
+    ) == PARSE_IGNORED);
+    assert(issue == PARSE_ISSUE_NONE);
+
+    issue = PARSE_ISSUE_NONE;
+    assert(log_store_parse_ssh_line_with_stats(
+        store, unsupported_method, 2026, TIMESTAMP_UTC,
+        0, 20, &issue, &stats
+    ) == PARSE_IGNORED);
+
+    issue = PARSE_ISSUE_NONE;
+    assert(log_store_parse_ssh_line_with_stats(
+        store, repeated_auth, 2026, TIMESTAMP_UTC,
+        0, 21, &issue, &stats
+    ) == PARSE_OK);
+    expected_count += 5;
+    assert(log_store_get_count(store) == expected_count);
+    for (size_t id = expected_count - 4; id <= expected_count; id++) {
+        assert(log_store_get_event_by_id(store, id, &view));
+        assert(strcmp(view.username, "root") == 0);
+        assert(strcmp(view.ip_address, "203.0.113.66") == 0);
+        assert(view.auth_method == AUTH_METHOD_PASSWORD);
+        assert(view.line_number == 21);
+    }
+
+    assert(log_store_parse_ssh_line_with_stats(
+        store, repeated_non_auth, 2026, TIMESTAMP_UTC,
+        0, 22, &issue, &stats
+    ) == PARSE_IGNORED);
+
+    assert(log_store_parse_ssh_line_with_stats(
+        store, repeated_bad_count, 2026, TIMESTAMP_UTC,
+        0, 23, &issue, &stats
+    ) == PARSE_ERROR);
+    assert(issue == PARSE_ISSUE_MALFORMED_SSH);
+
+    assert(stats.parsed_events == 12);
+    assert(stats.repeated_messages_expanded == 5);
+    assert(stats.ignored_non_sshd == 1);
+    assert(stats.ignored_unsupported_method == 1);
+    assert(stats.ignored_repeated_non_auth == 1);
+    assert(stats.parse_errors == 3);
+
+    assert(log_store_add(
+        store, (time_t)1000, "10.0.0.1", "root", "server1",
+        AUTH_FAILURE
+    ));
+    expected_count++;
+    assert(log_store_get_event_by_id(store, expected_count, &view));
+    assert(view.auth_method == AUTH_METHOD_UNKNOWN);
+    assert(view.invalid_user == false);
+
+    log_store_destroy(store);
+}
+
+static void test_ssh_year_rollover(void){
+
+    LogStore *store = log_store_create();
+    assert(store != NULL);
+
+    SshYearState year_state = ssh_year_state_init(2023);
+    ParseIssue issue = PARSE_ISSUE_NONE;
+    LogEventView v_dec31, v_jan1, v_feb29;
+    SshParseStats s1 = {0}, s2 = {0}, s3 = {0};
+
+    assert(log_store_parse_ssh_line_ex(
+        store,
+        "Dec 31 23:59:59 server1 sshd[1001]: Failed password for root from 203.0.113.10 port 50001 ssh2",
+        &year_state, TIMESTAMP_UTC, 0, 10, &issue, &s1
+    ) == PARSE_OK);
+
+    assert(log_store_parse_ssh_line_ex(
+        store,
+        "Jan 1 00:00:01 server1 sshd[1002]: Failed password for root from 203.0.113.10 port 50002 ssh2",
+        &year_state, TIMESTAMP_UTC, 0, 11, &issue, &s2
+    ) == PARSE_OK);
+
+    assert(log_store_parse_ssh_line_ex(
+        store,
+        "Feb 29 12:00:00 server1 sshd[1003]: Failed password for root from 203.0.113.10 port 50003 ssh2",
+        &year_state, TIMESTAMP_UTC, 0, 12, &issue, &s3
+    ) == PARSE_OK);
+
+    assert(log_store_get_count(store) == 3);
+    assert(log_store_get_event_by_id(store, 1, &v_dec31));
+    assert(log_store_get_event_by_id(store, 2, &v_jan1));
+    assert(log_store_get_event_by_id(store, 3, &v_feb29));
+
+    assert(difftime(v_jan1.timestamp, v_dec31.timestamp) == 2.0);
+    assert(difftime(v_feb29.timestamp, v_jan1.timestamp) > 0.0);
+
+    struct tm utc_tm;
+    assert(gmtime_r(&v_feb29.timestamp, &utc_tm) != NULL);
+    assert(utc_tm.tm_year == 2024 - 1900);
+    assert(utc_tm.tm_mon == 1);
+    assert(utc_tm.tm_mday == 29);
+    assert(utc_tm.tm_hour == 12);
+    assert(utc_tm.tm_min == 0);
+    assert(utc_tm.tm_sec == 0);
+
+    log_store_destroy(store);
+}
+
+static void test_simple_log_epoch_minus_one(void){
+
+    LogStore *store = log_store_create();
+    assert(store != NULL);
+
+    LogEventView view;
+    ParseIssue issue = PARSE_ISSUE_NONE;
+
+    assert(log_store_parse_simple_line(
+        store,
+        "1969-12-31T23:59:59 192.168.1.20 LOGIN_FAILED",
+        TIMESTAMP_UTC, 0, 10, &issue
+    ));
+    assert(log_store_get_count(store) == 1);
+    assert(log_store_get_event_by_id(store, 1, &view));
+
+    assert(view.timestamp == (time_t)-1);
+    assert(strcmp(view.ip_address, "192.168.1.20") == 0);
+    assert(view.auth_method == AUTH_METHOD_UNKNOWN);
+    assert(view.invalid_user == false);
+
+    log_store_destroy(store);
+}
+
 int main(void) {
 
     test_log_foreach();
@@ -823,6 +1196,10 @@ int main(void) {
     test_store_event_provenance_and_lookup();
     test_openssh_98_process_tokens();
     test_dst_gap_and_fallbacK_local();
+    test_same_ipv6_ips_in_different_format();
+    test_ssh_pam_and_publickey_auth_methods();
+    test_ssh_year_rollover();
+    test_simple_log_epoch_minus_one();
 
     printf("All entries test pass!!\n\n");
 

@@ -74,6 +74,12 @@ static void test_positive_double(void) {
 
     assert(!parse_positive_double("nan", &result));
     assert(result == 0.5);
+
+    assert(!parse_positive_double("0x1p10", &result));
+    assert(result == 0.5);
+
+    assert(!parse_positive_double("0X10", &result));
+    assert(result == 0.5);
 }
 
 int main(void) {

@@ -28,7 +28,9 @@ bool parse_positive_size(const char *text, size_t *result) {
 
 bool parse_positive_double(const char *text, double *result) {
 
-    if (text == NULL || result == NULL) {
+    if (text == NULL || result == NULL || (text[0] == '0' &&
+        (text[1] == 'x' || text[1] == 'X'))
+    ) {
         return false;
     }
 

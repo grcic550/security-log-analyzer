@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "ip_table.h"
+#include "siphash.h"
 
 struct IpEntry {
     char *ip_address;
@@ -15,17 +16,19 @@ struct IpTable {
     IpEntry **buckets;
     size_t bucket_count;
     size_t entry_count;
+
+    SipHashKey hash_key;
 };
 
 typedef enum { ENTRY_ERROR, ENTRY_UPDATED, ENTRY_INSERTED } EntryResult;
 
 static EntryResult add_entry(IpEntry **head, const char *ip_address);
-static size_t hash_ip(const char *ip_address, size_t bucket_count);
+static size_t hash_ip(const char *ip_address, size_t bucket_count, SipHashKey key);
 static bool ip_table_resize(IpTable *table);
 
-size_t ip_table_size(const IpTable *table){
+size_t ip_table_size(const IpTable *table) {
 
-    if (table == NULL){
+    if (table == NULL) {
         return 0;
     }
 
@@ -90,7 +93,28 @@ bool ip_table_insert(IpTable *table, const char *ip_address) {
         return false;
     }
 
-    size_t index = hash_ip(ip_address, table->bucket_count);
+    size_t index = hash_ip(ip_address, table->bucket_count, table->hash_key);
+
+    IpEntry *current = table->buckets[index];
+
+    while (current != NULL){
+        if (strcmp(current->ip_address, ip_address) == 0){
+            current->failed_attempts++;
+            return true;
+        }
+
+        current = current->next;
+    }
+
+    double load = (double)(table->entry_count + 1) / (double)table->bucket_count;
+    if (load >= 0.75) {
+        if (!ip_table_resize(table)) {
+            fprintf(stderr, "Warning: hash table resize failed\n");
+            return false;
+        }
+    }
+
+    index = hash_ip(ip_address, table->bucket_count, table->hash_key);
 
     EntryResult result = add_entry(&table->buckets[index], ip_address);
 
@@ -99,20 +123,21 @@ bool ip_table_insert(IpTable *table, const char *ip_address) {
         return false;
     } else if (result == ENTRY_INSERTED) {
         table->entry_count++;
-
-        double load = (double)table->entry_count / (double)table->bucket_count;
-        if (load >= 0.75) {
-            if (!ip_table_resize(table)) {
-                fprintf(stderr, "Warning: hash table resize failed\n");
-            }
-        }
     }
     return true;
 }
 
 static bool ip_table_resize(IpTable *table) {
 
+    if (table->bucket_count > SIZE_MAX / 2){
+        return false;
+    }
+
     size_t new_bucket_count = 2 * table->bucket_count;
+
+    if (new_bucket_count > SIZE_MAX / sizeof(*table->buckets)){
+        return false;
+    }
 
     IpEntry **new_buckets = calloc(new_bucket_count, sizeof(*new_buckets));
 
@@ -127,7 +152,7 @@ static bool ip_table_resize(IpTable *table) {
 
         while (current != NULL) {
             IpEntry *next = current->next;
-            size_t new_index = hash_ip(current->ip_address, new_bucket_count);
+            size_t new_index = hash_ip(current->ip_address, new_bucket_count, table->hash_key);
 
             current->next = new_buckets[new_index];
             new_buckets[new_index] = current;
@@ -149,6 +174,12 @@ IpTable *ip_table_create(size_t initial_bucket_count) {
         return NULL;
     }
 
+    SipHashKey key = {0};
+
+    if(!siphash_random_key(&key)){
+        return NULL;
+    }
+
     IpTable *new_table = malloc(sizeof(*new_table));
 
     if (new_table == NULL) {
@@ -166,20 +197,18 @@ IpTable *ip_table_create(size_t initial_bucket_count) {
 
     new_table->bucket_count = initial_bucket_count;
     new_table->entry_count = 0;
+    new_table->hash_key = key;
 
     return new_table;
 }
 
-static size_t hash_ip(const char *ip_address, size_t bucket_count) {
+static size_t hash_ip(const char *ip_address, size_t bucket_count, SipHashKey key) {
 
-    unsigned long hash = 5381;
-    int c;
-
-    while ((c = (unsigned char)*ip_address++) != 0) {
-        hash = ((hash << 5) + hash) + (size_t)c;
+    if (ip_address == NULL){
+        return 0;
     }
 
-    return hash % bucket_count;
+    return (size_t)(siphash24_str(ip_address, key) % bucket_count);
 }
 
 size_t ip_table_get_count(IpTable *table, const char *ip_address) {
@@ -188,7 +217,7 @@ size_t ip_table_get_count(IpTable *table, const char *ip_address) {
         return 0;
     }
 
-    size_t index = hash_ip(ip_address, table->bucket_count);
+    size_t index = hash_ip(ip_address, table->bucket_count, table->hash_key);
 
     IpEntry *temp = table->buckets[index];
 

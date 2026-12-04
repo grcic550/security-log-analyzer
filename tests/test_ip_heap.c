@@ -1,7 +1,7 @@
 #include <assert.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <stdint.h>
 
 #include "ip_heap.h"
 
@@ -77,29 +77,17 @@ static void test_ip_heap(void) {
     IpMinHeap *heap3 = ip_heap_create(3);
     assert(heap3 != NULL);
 
-    IpRankEntry heap3_entry1 = {
-        .ip_address = "10.0.0.1",
-        .failed_attempts = 5
-    };
+    IpRankEntry heap3_entry1 = {.ip_address = "10.0.0.1", .failed_attempts = 5};
 
-    IpRankEntry heap3_entry2 = {
-        .ip_address = "10.0.0.2",
-        .failed_attempts = 12
-    };
+    IpRankEntry heap3_entry2 = {.ip_address = "10.0.0.2", .failed_attempts = 12};
 
-    IpRankEntry heap3_entry3 = {
-        .ip_address = "10.0.0.3",
-        .failed_attempts = 8
-    };
+    IpRankEntry heap3_entry3 = {.ip_address = "10.0.0.3", .failed_attempts = 8};
 
     assert(ip_heap_push(heap3, heap3_entry1));
     assert(ip_heap_push(heap3, heap3_entry2));
     assert(ip_heap_push(heap3, heap3_entry3));
 
-    IpRankEntry heap3_entry4 = {
-        .ip_address = "10.0.0.4",
-        .failed_attempts = 20
-    };
+    IpRankEntry heap3_entry4 = {.ip_address = "10.0.0.4", .failed_attempts = 20};
 
     assert(ip_heap_replace_min(heap3, heap3_entry4));
 
@@ -121,13 +109,13 @@ static void test_ip_heap(void) {
     ip_heap_destroy(heap3);
 }
 
-static void insert_n(IpTable *table, const char *ip, size_t n){
-    for (size_t i = 0; i < n; i++){
+static void insert_n(IpTable *table, const char *ip, size_t n) {
+    for (size_t i = 0; i < n; i++) {
         assert(ip_table_insert(table, ip));
     }
 }
 
-static void test_top_k_from_table(void){
+static void test_top_k_from_table(void) {
 
     IpTable *table = ip_table_create(8);
     assert(table != NULL);
@@ -142,12 +130,7 @@ static void test_top_k_from_table(void){
     IpRankEntry out[3];
     size_t out_count = 999;
 
-    assert(ip_heap_top_k_from_table(
-        table,
-        3,
-        out,
-        &out_count
-    ));
+    assert(ip_heap_top_k_from_table(table, 3, out, &out_count));
 
     assert(out_count == 3);
 
@@ -158,7 +141,7 @@ static void test_top_k_from_table(void){
     ip_table_destroy(table);
 }
 
-static void test_top_k_larger_than_table(void){
+static void test_top_k_larger_than_table(void) {
 
     IpTable *table = ip_table_create(8);
     assert(table != NULL);
@@ -170,12 +153,7 @@ static void test_top_k_larger_than_table(void){
     IpRankEntry out[10];
     size_t out_count = 999;
 
-    assert(ip_heap_top_k_from_table(
-        table,
-        10,
-        out,
-        &out_count
-    ));
+    assert(ip_heap_top_k_from_table(table, 10, out, &out_count));
 
     assert(out_count == 3);
 
@@ -186,7 +164,7 @@ static void test_top_k_larger_than_table(void){
     ip_table_destroy(table);
 }
 
-static void test_top_k_empty_and_zero(void){
+static void test_top_k_empty_and_zero(void) {
 
     IpTable *table = ip_table_create(8);
     assert(table != NULL);
@@ -194,31 +172,21 @@ static void test_top_k_empty_and_zero(void){
     IpRankEntry out[5];
     size_t out_count = 999;
 
-    assert(ip_heap_top_k_from_table(
-        table,
-        5,
-        out,
-        &out_count
-    ));
+    assert(ip_heap_top_k_from_table(table, 5, out, &out_count));
 
     assert(out_count == 0);
 
     insert_n(table, "10.0.0.1", 3);
     out_count = 999;
 
-    assert(ip_heap_top_k_from_table(
-        table,
-        0,
-        out,
-        &out_count
-    ));
+    assert(ip_heap_top_k_from_table(table, 0, out, &out_count));
 
     assert(out_count == 0);
 
     ip_table_destroy(table);
 }
 
-static void test_edge_cases(void){
+static void test_edge_cases(void) {
 
     assert(ip_heap_create(SIZE_MAX) == NULL);
     assert(ip_heap_create((SIZE_MAX / sizeof(IpRankEntry)) + 1) == NULL);
@@ -233,12 +201,7 @@ static void test_edge_cases(void){
     IpRankEntry out[3];
     size_t count = 0;
 
-    assert(ip_heap_top_k_from_table(
-        table,
-        SIZE_MAX,
-        out,
-        &count
-    ));
+    assert(ip_heap_top_k_from_table(table, SIZE_MAX, out, &count));
 
     assert(count == 3);
 

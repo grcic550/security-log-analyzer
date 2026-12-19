@@ -1,5 +1,7 @@
 CC = gcc
 
+LDLIBS = -lm
+
 CFLAGS = -std=c99 -Wall -Wextra -Wconversion -Wshadow -Wsign-conversion -pedantic -g -fsanitize=address,undefined -fno-omit-frame-pointer
 
 CPPFLAGS = -Iinclude
@@ -28,7 +30,7 @@ CLI_UTILS_TEST_SOURCES = tests/test_cli_utils.c src/cli_utils.c
 
 ALLOC_TEST_TARGET = build/test_allocation_failures
 
-ALLOC_TEST_SOURCES = tests/test_allocation_failures.c src/entries.c src/ip_table.c src/siphash.c src/ip_table_oa.c src/ip_heap.c src/event_index.c src/detector.c 
+ALLOC_TEST_SOURCES = tests/test_allocation_failures.c src/entries.c src/ip_table.c src/siphash.c src/ip_table_oa.c src/ip_heap.c src/event_index.c src/detector.c src/entity_graph.c
 
 ALLOC_BUILD_RULE = $(CFLAGS) -Wl,--wrap=malloc -Wl,--wrap=realloc -Wl,--wrap=calloc
 
@@ -58,6 +60,10 @@ SIPHASH_TARGET = build/siphash24
 
 SIPHASH_SOURCES = tests/test_siphash.c src/siphash.c 
 
+ENTITY_GRAPH_TARGET = build/test_entity_graph
+
+ENTITY_GRAPH_SOURCES = tests/test_entity_graph.c src/entity_graph.c src/entries.c src/siphash.c
+
 all: $(TARGET)
 
 $(TARGET): $(SOURCES) $(HEADERS)
@@ -80,9 +86,9 @@ $(CLI_UTILS_TEST_TARGET): $(CLI_UTILS_TEST_SOURCES) include/cli_utils.h
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CLI_UTILS_TEST_SOURCES) -o $(CLI_UTILS_TEST_TARGET)
 
-$(ALLOC_TEST_TARGET): $(ALLOC_TEST_SOURCES) include/entries.h include/ip_table.h include/siphash.h include/ip_table_oa.h include/ip_heap.h include/event_index.h include/detector.h
+$(ALLOC_TEST_TARGET): $(ALLOC_TEST_SOURCES) include/entries.h include/ip_table.h include/siphash.h include/ip_table_oa.h include/ip_heap.h include/event_index.h include/detector.h include/entity_graph.h
 	mkdir -p build
-	$(CC) $(CPPFLAGS) $(ALLOC_BUILD_RULE) $(ALLOC_TEST_SOURCES) -o $(ALLOC_TEST_TARGET)
+	$(CC) $(CPPFLAGS) $(ALLOC_BUILD_RULE) $(ALLOC_TEST_SOURCES) -o $(ALLOC_TEST_TARGET) $(LDLIBS)
 
 $(OA_TEST_TARGET): $(OA_TEST_SOURCES) include/ip_table_oa.h include/siphash.h
 	mkdir -p build
@@ -108,7 +114,11 @@ $(SIPHASH_TARGET): $(SIPHASH_SOURCES) include/siphash.h
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SIPHASH_SOURCES) -o $(SIPHASH_TARGET) 
 
-test: $(TARGET) $(TEST_TARGET) $(DETECTOR_TEST_TARGET) $(ENTRIES_TEST_TARGET) $(CLI_UTILS_TEST_TARGET) $(ALLOC_TEST_TARGET) $(OA_TEST_TARGET) $(HEAP_TARGET) $(EVENT_INDEX_TEST_TARGET) $(SIPHASH_TARGET)
+$(ENTITY_GRAPH_TARGET): $(ENTITY_GRAPH_SOURCES) include/entity_graph.h include/entries.h include/siphash.h
+	mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(ENTITY_GRAPH_SOURCES) -o $(ENTITY_GRAPH_TARGET) $(LDLIBS)
+
+test: $(TARGET) $(TEST_TARGET) $(DETECTOR_TEST_TARGET) $(ENTRIES_TEST_TARGET) $(CLI_UTILS_TEST_TARGET) $(ALLOC_TEST_TARGET) $(OA_TEST_TARGET) $(HEAP_TARGET) $(EVENT_INDEX_TEST_TARGET) $(SIPHASH_TARGET) $(ENTITY_GRAPH_TARGET)
 	./$(TEST_TARGET)
 	./$(DETECTOR_TEST_TARGET)
 	./$(ENTRIES_TEST_TARGET)
@@ -118,6 +128,7 @@ test: $(TARGET) $(TEST_TARGET) $(DETECTOR_TEST_TARGET) $(ENTRIES_TEST_TARGET) $(
 	./$(HEAP_TARGET)
 	./$(EVENT_INDEX_TEST_TARGET)
 	./$(SIPHASH_TARGET)
+	./$(ENTITY_GRAPH_TARGET)
 	bash tests/test_cli.sh
 
 bench: $(BENCH_TARGET) $(BENCH_TOP_K_TARGET)
@@ -127,4 +138,4 @@ bench: $(BENCH_TARGET) $(BENCH_TOP_K_TARGET)
 .PHONY: all clean test bench
 
 clean:
-	rm -f $(TARGET) $(TEST_TARGET) $(DETECTOR_TEST_TARGET) $(ENTRIES_TEST_TARGET) $(CLI_UTILS_TEST_TARGET) $(ALLOC_TEST_TARGET) $(OA_TEST_TARGET) $(BENCH_TARGET) $(HEAP_TARGET) $(BENCH_TOP_K_TARGET) $(EVENT_INDEX_TEST_TARGET) $(SIPHASH_TARGET)
+	rm -f $(TARGET) $(TEST_TARGET) $(DETECTOR_TEST_TARGET) $(ENTRIES_TEST_TARGET) $(CLI_UTILS_TEST_TARGET) $(ALLOC_TEST_TARGET) $(OA_TEST_TARGET) $(BENCH_TARGET) $(HEAP_TARGET) $(BENCH_TOP_K_TARGET) $(EVENT_INDEX_TEST_TARGET) $(SIPHASH_TARGET) $(ENTITY_GRAPH_TARGET)
